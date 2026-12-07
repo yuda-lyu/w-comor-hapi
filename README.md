@@ -8,8 +8,27 @@ A http communicator in nodejs and browser. Mapping functions from nodejs to othe
 [![npm download](https://img.shields.io/npm/dm/w-comor-hapi.svg)](https://npmjs.org/package/w-comor-hapi) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-comor-hapi.svg)](https://www.jsdelivr.com/package/npm/w-comor-hapi)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-hapi/global.html).
+## 定位
+以HTTP溝通前後端並映射函數之RPC套件
+
+## 何時用 / 不適用
+- 適用:瀏覽器或Node.js使用端要像呼叫本地函數一樣呼叫Node.js伺服端函數(依函數名稱建立呼叫物件,輸入為單一物件,各函數回傳Promise);每次呼叫為一次HTTP POST,不需長連線
+- 適用:以`opt.authenticate`驗證token,並以`opt.filterFuncs`依token限制可呼叫之函數(驗證不通過或無此函數時,呼叫為resolve `{ err }`)
+- 適用:已有hapi伺服器時,以`opt.serverHapi`把呼叫路由掛入該伺服器
+- 不適用:單次執行逾5分鐘之函數(呼叫路由之socket逾時固定為5分鐘)
+- 不適用:大檔切片上傳與串流下載,請用`w-converhp`
+- 不適用:伺服端主動推播,請用`w-converws`、`w-conversi`或`w-serv-broadcast`
+- 不適用:前後端資料表同步,請用`w-serv-webdata`或`w-serv-hapi`
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WComorHapiClient | opt, [opt.url], [opt.token], opt.error, opt.reconn, [opt.debug], [opt.funLog] | 建立http API使用者(Node.js與Browser)端物件 |
+| WComorHapiServer | opt, [opt.serverHapi], [opt.port], [opt.apiName], [opt.authenticate], [opt.filterFuncs], [opt.onClientChange], [opt.funcs], [opt.routes], [opt.debug], [opt.funLog] | 建立http API伺服器 |
+
+<!-- wpt:api:end -->
 
 ## Parts
 `w-comor-hapi` includes 2 parts: 
@@ -256,6 +275,33 @@ new WComorHapiClient(opt)
     })
 ```
 
+## 用法
+
+伺服端與Node.js使用端寫在同一支程式(由`srv.mjs`與`scla.mjs`精簡而成),存成`.mjs`執行:
+
+```alias
+import WComorHapiServer from 'w-comor-hapi/dist/w-comor-hapi-server.umd.js'
+import WComorHapiClient from 'w-comor-hapi/dist/w-comor-hapi-client.umd.js'
+
+//伺服端
+new WComorHapiServer({
+    port: 8080,
+    apiName: 'api',
+    funcs: {
+        add: async ({ p1, p2 }) => p1 + p2,
+    },
+})
+
+//使用端, 伺服端尚未就緒時每秒重試
+new WComorHapiClient({ url: 'http://localhost:8080/api' })
+    .then(async (wo) => {
+        let r = await wo.add({ p1: 1, p2: 2 })
+        console.log(r)
+        // => 3
+        process.exit(0) //示範用: 本套件自建之伺服器未提供停止方法
+    })
+```
+
 ## Upgrade notes: opt reading, port, calls and errors
 
 `w-comor-hapi-server` and `w-comor-hapi-client` now read `opt` with wsemi `getOptReader` (own properties of a plain object, each key read once). `opt` is no longer deep-cloned or written back, so an external hapi server passed as `opt.serverHapi` keeps working, and the caller's `opt` is never modified.
@@ -277,3 +323,6 @@ new WComorHapiClient(opt)
 | `opt.url`, `opt.token` (client) | `!opt.url` and `!opt.token` were replaced and written back into the caller's `opt` (a frozen `opt` threw) | Read without writing back. A value that is not a non-empty string (for example a number token) takes the default `'http://localhost:8080/api'` / `'*'`. `opt.error` and `opt.reconn` are read once when the client is created | Pass strings |
 | `funcs` answer (client) | Only the existence of the key was checked | `funcs` must be an array (an empty array is valid); otherwise `opt.error('no funcs')` is called and the client retries | None |
 | `onClientChange(clients, opt)` (server) | `opt` was the cloned `opt` with defaults applied | `opt` is a shallow copy of the caller's `opt` with the effective `port`, `apiName` and `routes`; `opt.port` in the README example still works | None |
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-comor-hapi/global.html).
