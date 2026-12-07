@@ -48,9 +48,11 @@
             <pre class="prettyprint source linenums"><code>import axios from 'axios'
 import get from 'lodash-es/get.js'
 import set from 'lodash-es/set.js'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import haskey from 'wsemi/src/haskey.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 //import clearXSS from 'wsemi/src/clearXSS.mjs'
 import genID from 'wsemi/src/genID.mjs'
 
@@ -58,12 +60,16 @@ import genID from 'wsemi/src/genID.mjs'
 /**
  * 建立http API使用者(Node.js與Browser)端物件
  *
+ * 讀取opt時不寫回opt，只讀opt之自有屬性，每鍵只讀一次，給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)。
+ *
  * @param {Object} opt 輸入設定參數物件
- * @param {String} [opt.url='http://localhost:8080/api'] 輸入http API伺服器網址，預設為'http://localhost:8080/api'
- * @param {String} [opt.token='*'] 輸入使用者認證用token，預設為'*'
+ * @param {String} [opt.url='http://localhost:8080/api'] 輸入http API伺服器網址，需為非空字串，預設為'http://localhost:8080/api'
+ * @param {String} [opt.token='*'] 輸入使用者認證用token，需為非空字串，預設為'*'
  * @param {Function} opt.error 輸入監聽error函數
  * @param {Function} opt.reconn 輸入監聽reconn函數
- * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果
+ * @param {Boolean} [opt.debug=false] 輸入是否於選配之鍵給了而無效時輸出警告，須恰為true才生效，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給則用console.warn，預設null
+ * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。伺服器端函數拋錯或reject時，該呼叫以伺服器回傳之output(物件，含err，可能含name與code)reject
  * @example
  *
  * import WComorHapiClient from 'w-comor-hapi/dist/ws-client-node.umd.js'
@@ -137,16 +143,15 @@ function WComorHapiClient(opt) {
     let clientId = genID() //供伺服器識別真實連線使用者
 
 
+    //rd, 讀取opt, 不寫回opt
+    let rd = getOptReader('w-comor-hapi WComorHapiClient', opt)
+    let url = rd('url', 'http://localhost:8080/api', isestr, 'a non-empty string', '\'http://localhost:8080/api\'')
+    let token = rd('token', '*', isestr, 'a non-empty string', '\'*\'')
+    let fnError = rd('error', null, isfun, 'a function', 'none')
+    let fnReconn = rd('reconn', null, isfun, 'a function', 'none')
+
+
     function core() {
-
-
-        //default
-        if (!opt.url) {
-            opt.url = 'http://localhost:8080/api'
-        }
-        if (!opt.token) {
-            opt.token = '*'
-        }
 
 
         //aj
@@ -164,7 +169,7 @@ function WComorHapiClient(opt) {
             //s
             let s = {
                 method: 'POST',
-                url: opt.url,
+                url,
                 data,
                 // onUploadProgress: function(ev) {
                 //     let p = ev.loaded
@@ -204,7 +209,13 @@ function WComorHapiClient(opt) {
             axios(s)
                 .then(function(res) {
                     //console.log('aj then', res, res.data.output)
-                    pmm.resolve(res.data.output)
+                    if (get(res, 'data.reject') === true) {
+                        //伺服器端函數拋錯或reject, 以該output reject
+                        pmm.reject(res.data.output)
+                    }
+                    else {
+                        pmm.resolve(res.data.output)
+                    }
                 })
                 .catch(function(res) {
                     //console.log('aj catch', res)
@@ -228,7 +239,7 @@ function WComorHapiClient(opt) {
             //data
             let data = {
                 clientId,
-                token: opt.token,
+                token,
                 func,
                 input,
             }
@@ -248,11 +259,11 @@ function WComorHapiClient(opt) {
         execFunction('getFuncs')
             .then(function (data) {
 
-                //get sys funcs
-                if (get(data, 'sys') === 'sys' &amp;&amp; haskey(data, 'funcs')) {
+                //funcs
+                let funcs = get(data, 'funcs')
 
-                    //funcs
-                    let funcs = data['funcs']
+                //get sys funcs, 須為陣列(允許空陣列)
+                if (get(data, 'sys') === 'sys' &amp;&amp; isarr(funcs)) {
 
                     //clear wo
                     wo = {}
@@ -277,8 +288,8 @@ function WComorHapiClient(opt) {
                 }
                 else {
                     let err = 'no funcs'
-                    if (isfun(opt.error)) {
-                        opt.error(err)
+                    if (isfun(fnError)) {
+                        fnError(err)
                     }
                     reconn()
                     //pm.reject(err) //不能reject否則無法reconn
@@ -286,8 +297,8 @@ function WComorHapiClient(opt) {
 
             })
             .catch(function(err) {
-                if (isfun(opt.error)) {
-                    opt.error(err)
+                if (isfun(fnError)) {
+                    fnError(err)
                 }
                 reconn()
                 //pm.reject(err) //不能reject否則無法reconn
@@ -299,8 +310,8 @@ function WComorHapiClient(opt) {
 
     function reconn() {
         setTimeout(function() {
-            if (isfun(opt.reconn)) {
-                opt.reconn()
+            if (isfun(fnReconn)) {
+                fnReconn()
             }
             core()
         }, 1000)
@@ -330,7 +341,7 @@ export default WComorHapiClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 15:40:55 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 10:57:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
