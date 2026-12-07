@@ -140,13 +140,14 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>建立http API使用者(Node.js與Browser)端物件</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立http API使用者(Node.js與Browser)端物件</p>
+<p>讀取opt時不寫回opt，只讀opt之自有屬性，每鍵只讀一次，給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorHapiClient.mjs.html">WComorHapiClient.mjs</a>, <a href="WComorHapiClient.mjs.html#line87">line 87</a>
+        <a href="WComorHapiClient.mjs.html">WComorHapiClient.mjs</a>, <a href="WComorHapiClient.mjs.html#line93">line 93</a>
     </li></ul></dd>
     
 
@@ -193,7 +194,69 @@
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>import WComorHapiClient from 'w-comor-hapi/dist/ws-client-node.umd.js'//optlet opt = {    url: 'http://localhost:8080/api',    token: '*',        error: function(err) {            console.log('client: error:', err)        },        reconn: function() {            console.log('client: reconn')        },}//WComorHapiClientnew WComorHapiClient(opt)    .then(function(wo) {        console.log('client: funcs: ', wo)        function core(ps) {            wo.group.plus(ps)                .then(function(r) {                    console.log('client: plus(' + JSON.stringify(ps) + ')=' + r)                })                .catch(function(err) {                    console.log('client: plus: catch: ', err)                })            wo.group.div(ps)                .then(function(r) {                    console.log('client: div(' + JSON.stringify(ps) + ')=' + r)                })                .catch(function(err) {                    console.log('client: div: catch: ', err)                })            wo.add(ps)                .then(function(r) {                    console.log(`client: add(${JSON.stringify(ps)})=${r}`)                })                .catch(function(err) {                    console.log('client: add: catch: ', err)                 })            wo.minu(ps)                .then(function(r) {                    console.log(`client: minu(${JSON.stringify(ps)})=${r}`)                })                .catch(function(err) {                    console.log('client: minu: catch: ', err)                 })        }        let i = 100        setInterval(function() {            i += 1            core({                p1: i,                p2: 10,            })        }, 1000)    })    .catch(function(err) {        console.log('client: catch', err)    })</code></pre>
+    <pre class="prettyprint"><code>import WComorHapiClient from 'w-comor-hapi/dist/ws-client-node.umd.js'
+
+//opt
+let opt = {
+    url: 'http://localhost:8080/api',
+    token: '*',
+        error: function(err) {
+            console.log('client: error:', err)
+        },
+        reconn: function() {
+            console.log('client: reconn')
+        },
+}
+
+//WComorHapiClient
+new WComorHapiClient(opt)
+    .then(function(wo) {
+        console.log('client: funcs: ', wo)
+
+        function core(ps) {
+            wo.group.plus(ps)
+                .then(function(r) {
+                    console.log('client: plus(' + JSON.stringify(ps) + ')=' + r)
+                })
+                .catch(function(err) {
+                    console.log('client: plus: catch: ', err)
+                })
+            wo.group.div(ps)
+                .then(function(r) {
+                    console.log('client: div(' + JSON.stringify(ps) + ')=' + r)
+                })
+                .catch(function(err) {
+                    console.log('client: div: catch: ', err)
+                })
+            wo.add(ps)
+                .then(function(r) {
+                    console.log(`client: add(${JSON.stringify(ps)})=${r}`)
+                })
+                .catch(function(err) {
+                    console.log('client: add: catch: ', err)
+                 })
+            wo.minu(ps)
+                .then(function(r) {
+                    console.log(`client: minu(${JSON.stringify(ps)})=${r}`)
+                })
+                .catch(function(err) {
+                    console.log('client: minu: catch: ', err)
+                 })
+        }
+
+        let i = 100
+        setInterval(function() {
+            i += 1
+            core({
+                p1: i,
+                p2: 10,
+            })
+        }, 1000)
+
+    })
+    .catch(function(err) {
+        console.log('client: catch', err)
+    })</code></pre>
 
 
 
@@ -303,7 +366,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入http API伺服器網址，預設為'http://localhost:8080/api'</p></td>
+            <td class="description last"><p>輸入http API伺服器網址，需為非空字串，預設為'http://localhost:8080/api'</p></td>
         </tr>
 
     
@@ -343,7 +406,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用者認證用token，預設為'*'</p></td>
+            <td class="description last"><p>輸入使用者認證用token，需為非空字串，預設為'*'</p></td>
         </tr>
 
     
@@ -419,6 +482,86 @@
         </tr>
 
     
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於選配之鍵給了而無效時輸出警告，須恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入警告輸出函數，格式為(msg, { fn, reason, key })=&gt;{}，未給則用console.warn，預設null</p></td>
+        </tr>
+
+    
     </tbody>
 </table>
 
@@ -448,7 +591,7 @@
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果</p>
+    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。伺服器端函數拋錯或reject時，該呼叫以伺服器回傳之output(物件，含err，可能含name與code)reject</p>
 </div>
 
 
@@ -485,13 +628,16 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p>
+<p>讀取opt時不複製opt(外部傳入之hapi伺服器實例不能深拷貝)、不寫回opt，只讀opt之自有屬性，每鍵只讀一次，選配之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)，唯port、serverHapi、authenticate與filterFuncs給了而無效即拒(拋錯；undefined與null視為未給)，因其取預設會綁到非預期之埠或變成不驗證、不過濾；opt本身須為一般物件(undefined與null視為未給)，陣列、函式、類別實例等非一般物件亦拋錯。</p>
+<p>執行期失敗之回報：獨立啟動之伺服器其啟動失敗(埠被占用、routes內之路由設定無效等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection，亦不影響請求與其他連線)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-hapi WComorHapiServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務(建構子不回傳控制把手)，須由使用端依回報處理。</p>
+<p>回應之錯誤處置：驗證不通過、找不到函數時，回傳output為{ err: 'can not authenticate token' }或{ err: 'can not find function' }(固定詞彙，不回顯token與函數名稱)；伺服器端函數拋錯或reject時，回傳output為{ err, name, code }(code僅於原錯誤之code為字串或數字時才有，不含stack；拋出值無法轉為字串時err為'unknown error')，並帶reject: true，使用者端據此以該output reject(請求夾帶之reject欄位一律清除，只有真正之函數失敗才會設定)；驗證函數或opt.filterFuncs拋錯或reject時，驗證視為不通過，過濾則同函數拋錯處置。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorHapiServer.mjs.html">WComorHapiServer.mjs</a>, <a href="WComorHapiServer.mjs.html#line111">line 111</a>
+        <a href="WComorHapiServer.mjs.html">WComorHapiServer.mjs</a>, <a href="WComorHapiServer.mjs.html#line122">line 122</a>
     </li></ul></dd>
     
 
@@ -538,7 +684,87 @@
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>import WComorHapiServer from 'w-comor-hapi/dist/w-comor-hapi-server.umd.js'function random(min, max) {    return Math.floor(Math.random() * max) + min}let opt = {    port: 8080,    apiName: 'api',    authenticate: function(token) {        //使用token驗證使用者身份        return new Promise(function(resolve, reject) {            setTimeout(function() {                resolve(true)            }, 1000)        })    },    filterFuncs: function(token, funcs) {        //使用token驗證使用者身份與過濾可用funcs        return new Promise(function(resolve, reject) {            funcs = funcs.filter(function(v) {                return v.indexOf('Hide') &lt; 0            })            resolve(funcs)        })    },    onClientChange: function(conns, opt) {        console.log(`Server[port:${opt.port}] now conns: ${conns.length}`)    },    funcs: {        'group.plus': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 * p2)                }, random(100, 3000))            })        },        'group.div': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 / p2)                }, random(100, 3000))            })        },        'add': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 + p2)                }, random(100, 3000))            })        },        'addHide': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 + p2)                }, random(100, 3000))            })        },        'minu': function({ p1, p2 }) {            return new Promise(function(resolve, reject) {                setTimeout(function() {                    resolve(p1 - p2)                }, random(100, 3000))            })        },    },    routes: [        {            method: 'GET',            path: '/code',            handler: function (req, res) {                //console.log(req)                return 'get code query: ' + JSON.stringify(req.query)                //http://localhost:8080/code?a=1&amp;bb=23.45                // => get code query: {"a":"1","bb":"23.45"}            }        },    ],}new WComorHapiServer(opt)</code></pre>
+    <pre class="prettyprint"><code>import WComorHapiServer from 'w-comor-hapi/dist/w-comor-hapi-server.umd.js'
+
+function random(min, max) {
+    return Math.floor(Math.random() * max) + min
+}
+
+let opt = {
+    port: 8080,
+    apiName: 'api',
+    authenticate: function(token) {
+        //使用token驗證使用者身份
+        return new Promise(function(resolve, reject) {
+            setTimeout(function() {
+                resolve(true)
+            }, 1000)
+        })
+    },
+    filterFuncs: function(token, funcs) {
+        //使用token驗證使用者身份與過濾可用funcs
+        return new Promise(function(resolve, reject) {
+            funcs = funcs.filter(function(v) {
+                return v.indexOf('Hide') &lt; 0
+            })
+            resolve(funcs)
+        })
+    },
+    onClientChange: function(conns, opt) {
+        console.log(`Server[port:${opt.port}] now conns: ${conns.length}`)
+    },
+    funcs: {
+        'group.plus': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 * p2)
+                }, random(100, 3000))
+            })
+        },
+        'group.div': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 / p2)
+                }, random(100, 3000))
+            })
+        },
+        'add': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 + p2)
+                }, random(100, 3000))
+            })
+        },
+        'addHide': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 + p2)
+                }, random(100, 3000))
+            })
+        },
+        'minu': function({ p1, p2 }) {
+            return new Promise(function(resolve, reject) {
+                setTimeout(function() {
+                    resolve(p1 - p2)
+                }, random(100, 3000))
+            })
+        },
+    },
+    routes: [
+        {
+            method: 'GET',
+            path: '/code',
+            handler: function (req, res) {
+                //console.log(req)
+                return 'get code query: ' + JSON.stringify(req.query)
+                //http://localhost:8080/code?a=1&amp;bb=23.45
+                // => get code query: {"a":"1","bb":"23.45"}
+            }
+        },
+    ],
+}
+
+new WComorHapiServer(opt)</code></pre>
 
 
 
@@ -643,12 +869,12 @@
             
                 <td class="default">
                 
-                    <code>{}</code>
+                    <code>null</code>
                 
                 </td>
             
 
-            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務將自動加入api至route。使用外部hapi伺服器時，需開啟跨域功能，或是使用nginx反向代理轉入api請求</p></td>
+            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務將自動加入api至route，此時不另行建立伺服器，也不使用opt.routes。使用外部hapi伺服器時，需開啟跨域功能，或是使用nginx反向代理轉入api請求。給了而無route函數者拋錯，預設null</p></td>
         </tr>
 
     
@@ -688,7 +914,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入http API伺服器所在port，預設8080</p></td>
+            <td class="description last"><p>輸入http API伺服器所在port，須為1至65535之整數(整數字串亦可)，給了而無效者拋錯(不改用預設)，預設8080</p></td>
         </tr>
 
     
@@ -728,7 +954,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入http API伺服器網址的api名稱，預設'api'</p></td>
+            <td class="description last"><p>輸入http API伺服器網址的api名稱，需為非空字串，預設'api'</p></td>
         </tr>
 
     
@@ -751,6 +977,8 @@
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -761,10 +989,92 @@
             
                 <td class="default">
                 
+                    <code>null</code>
+                
                 </td>
             
 
-            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳為Promise，resolve(true)為驗證通過，resolve(false)為驗證不通過</p></td>
+            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳為Promise(亦可直接回傳值)，resolve(true)為驗證通過，resolve(false)為驗證不通過；函數拋錯或reject視為驗證不通過；給了而非函數者拋錯invalid opt.authenticate: must be a function(不改為不驗證)，預設null代表不驗證</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>filterFuncs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，函數會傳入token與全部函數名稱陣列之複本，回傳為函數名稱陣列(或其Promise)，回傳非陣列視為無可用函數，非函數名稱之元素會被略過。每次getFuncs與每次呼叫皆依該次之token執行，過濾結果只對該token有效；給了而非函數者拋錯invalid opt.filterFuncs: must be a function(不改為全部可用)，預設null代表全部函數皆可用</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>onClientChange</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入使用者連線變更時之監聽函數，函數會傳入(clients, opt)，clients為目前連線陣列，opt為生效設定之淺層複本(含預設後之port、apiName、routes，非呼叫端原物件)，其拋錯或回傳被拒絕之Promise時不影響請求，改交funLog回報，預設null</p></td>
         </tr>
 
     
@@ -804,7 +1114,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}</p></td>
+            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體，非函數之成員不開放。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，函數內之this為含全部成員之物件(opt.funcs於建立時之淺層複本)，須為一般物件，預設{}</p></td>
         </tr>
 
     
@@ -845,6 +1155,86 @@
             
 
             <td class="description last"><p>輸入伺服器額外掛載routes陣列，預設[]</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於選配之鍵給了而無效時輸出警告，須恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入警告與執行期失敗之輸出函數，格式為(msg, { fn, reason, key })=&gt;{}(執行期失敗之回報無key，見上)，其拋錯與回傳之rejection皆忽略，未給則用console.warn。選配之鍵無效之警告須opt.debug為true才輸出，執行期失敗之回報不受opt.debug影響，預設null</p></td>
         </tr>
 
     
@@ -896,7 +1286,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 15:40:55 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 10:57:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
