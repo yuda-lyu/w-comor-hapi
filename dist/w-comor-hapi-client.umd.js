@@ -1,5 +1,5 @@
 /*!
- * w-comor-hapi-client v1.1.62
+ * w-comor-hapi-client v1.1.63
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
