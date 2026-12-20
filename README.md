@@ -16,8 +16,8 @@ A http communicator in nodejs and browser. Mapping functions from nodejs to othe
 - 適用:以`opt.authenticate`驗證token,並以`opt.filterFuncs`依token限制可呼叫之函數(驗證不通過或無此函數時,呼叫為resolve `{ err }`)
 - 適用:已有hapi伺服器時,以`opt.serverHapi`把呼叫路由掛入該伺服器
 - 不適用:單次執行逾5分鐘之函數(呼叫路由之socket逾時固定為5分鐘)
-- 不適用:大檔切片上傳與串流下載,請用`w-converhp`
-- 不適用:伺服端主動推播,請用`w-converws`、`w-conversi`或`w-serv-broadcast`
+- 不適用:大檔切片上傳與串流下載,請用`w-conver-hapi`
+- 不適用:伺服端主動推播,請用`w-conver-ws`、`w-conver-socketio`或`w-serv-broadcast`
 - 不適用:前後端資料表同步,請用`w-serv-webdata`或`w-serv-hapi`
 
 ## API 一覽
