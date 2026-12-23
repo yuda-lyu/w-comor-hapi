@@ -6,6 +6,7 @@ import isEqual from 'lodash-es/isEqual.js'
 import each from 'lodash-es/each.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
+import cvErr from 'wsemi/src/cvErr.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -21,7 +22,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
  *
  * 執行期失敗之回報：獨立啟動之伺服器其啟動失敗(埠被占用、routes內之路由設定無效等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection，亦不影響請求與其他連線)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-hapi WComorHapiServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務(建構子不回傳控制把手)，須由使用端依回報處理。
  *
- * 回應之錯誤處置：驗證不通過、找不到函數時，回傳output為{ err: 'can not authenticate token' }或{ err: 'can not find function' }(固定詞彙，不回顯token與函數名稱)；伺服器端函數拋錯或reject時，回傳output為{ err, name, code }(code僅於原錯誤之code為字串或數字時才有，不含stack；拋出值無法轉為字串時err為'unknown error')，並帶reject: true，使用者端據此以該output reject(請求夾帶之reject欄位一律清除，只有真正之函數失敗才會設定)；驗證函數或opt.filterFuncs拋錯或reject時，驗證視為不通過，過濾則同函數拋錯處置。
+ * 回應之錯誤處置：驗證不通過、找不到函數時，回傳output為{ err: 'can not authenticate token' }或{ err: 'can not find function' }(固定詞彙，不回顯token與函數名稱)；伺服器端函數拋錯或reject時，回傳output為wsemi cvErr之結果{ err, name, code }(err恆為非空字串；name、code僅於拋出值為錯誤時可能有，code僅取有限數字或非空字串；不含stack與cause；憑證會先遮蔽，如連線字串之帳密為'***'；拋出函數時err為'[Function]'；取不到文字者err為'unknown error')，並帶reject: true，使用者端據此以該output reject(請求夾帶之reject欄位一律清除，只有真正之失敗才會設定)；驗證函數或opt.filterFuncs拋錯或reject時，驗證視為不通過，過濾則同函數拋錯處置。函數之回傳值無法經JSON傳輸(函數、Symbol、toJSON回傳undefined者，或含BigInt、循環參照、toJSON拋錯者)時，回傳output為{ err: 'can not serialize output' }並帶reject: true(回傳undefined者不屬此類，回應不帶output，使用者端resolve undefined)。
  *
  * @param {Object} opt 輸入設定參數物件
  * @param {Object} [opt.serverHapi=null] 輸入hapi伺服器物件，若提供，本服務將自動加入api至route，此時不另行建立伺服器，也不使用opt.routes。使用外部hapi伺服器時，需開啟跨域功能，或是使用nginx反向代理轉入api請求。給了而無route函數者拋錯，預設null
@@ -185,37 +186,6 @@ function WComorHapiServer(opt) {
     optView.routes = routes
 
 
-    //packErr, 把函數拋錯或拒絕之錯誤轉為可傳輸之物件, 不含stack; 錯誤值本身無法轉為字串時(null原型之循環物件、toString或message拋錯等)回固定之unknown error, 使本函數不再拋錯
-    function packErr(err) {
-        let r = { err: '' }
-        try {
-            if (err instanceof Error) {
-                r.err = String(err.message) || String(err.name)
-                r.name = String(err.name)
-                if (typeof err.code === 'string' || typeof err.code === 'number') {
-                    r.code = err.code
-                }
-            }
-            else if (typeof err === 'string') {
-                r.err = err
-            }
-            else {
-                try {
-                    let s = JSON.stringify(err)
-                    r.err = typeof s === 'string' ? s : String(err) //undefined與函數等無法序列化者s非字串
-                }
-                catch (e) {
-                    r.err = String(err)
-                }
-            }
-        }
-        catch (e) {
-            r = { err: 'unknown error' }
-        }
-        return r
-    }
-
-
     //report, 回報執行期失敗(伺服器啟動失敗、onClientChange失敗): 訊息只含固定詞彙與錯誤之安全摘要(類別與代碼, 不含錯誤訊息與stack), 交給opt.funLog(函數), 否則console.warn; 本函數永不拋錯, funLog之拋錯與回傳之rejection皆忽略
     function report(reason, what, err) {
         try {
@@ -262,6 +232,24 @@ function WComorHapiServer(opt) {
     }
 
 
+    //isOmitted, 輸出經JSON序列化後會被省略者(函數, Symbol, toJSON回傳undefined): 回覆將缺output鍵, 使用者端會把失敗當成成功而resolve undefined, 故改回序列化失敗; 無法判定(序列化拋錯)者回false, 交回覆時之序列化失敗處理
+    function isOmitted(v) {
+        try {
+            let t = typeof v
+            if (t === 'function' || t === 'symbol') {
+                return true
+            }
+            if (v !== null && t === 'object' && isfun(v.toJSON)) {
+                return JSON.stringify(v) === undefined
+            }
+        }
+        catch (err) {
+            //交回覆時之序列化處理
+        }
+        return false
+    }
+
+
     //execFunction
     async function execFunction(data) {
         //console.log(`Server[port:${port}][api:${apiName}]: `, data)
@@ -300,8 +288,14 @@ function WComorHapiServer(opt) {
                     //call func in opt.funcs
                     let output = await fo[func](input)
 
-                    //add output
-                    data['output'] = output
+                    //add output, undefined維持回覆不帶output鍵; 函數與Symbol等同樣會被省略, 改以序列化失敗回覆
+                    if (isOmitted(output)) {
+                        data['output'] = { err: 'can not serialize output' }
+                        data['reject'] = true
+                    }
+                    else {
+                        data['output'] = output
+                    }
 
                 }
                 else {
@@ -316,7 +310,7 @@ function WComorHapiServer(opt) {
             catch (err) {
 
                 //add output
-                data['output'] = packErr(err)
+                data['output'] = cvErr(err)
                 data['reject'] = true
 
             }
@@ -333,8 +327,15 @@ function WComorHapiServer(opt) {
         //delete input, 因input可能很大故回傳數據不包含原input
         delete data['input']
 
-        //return data
-        return JSON.stringify(data)
+        //return data, 輸出無法序列化(BigInt、循環參照、toJSON拋錯等)時改回可辨識之拒絕, 使請求不以未預期之500結束
+        try {
+            return JSON.stringify(data)
+        }
+        catch (err) {
+            data['output'] = { err: 'can not serialize output' }
+            data['reject'] = true
+            return JSON.stringify(data)
+        }
 
     }
 

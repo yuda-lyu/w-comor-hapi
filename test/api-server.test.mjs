@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiServer from '../src/WComorHapiServer.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
@@ -58,6 +60,72 @@ async function boot(mode, opt) {
 function call(u, func, input, token = 'tk') {
     return post(u, { clientId: 'c1', token, func, input })
 }
+
+
+//assertCleanReply, 連線上實際送出之回覆原文不得含stack、函數原始碼(本檔之函數原始碼以SECRET-SOURCE標記)與憑證原文
+function assertCleanReply(text) {
+    assert.ok(!text.includes('.mjs'), text) //stack含檔案路徑
+    assert.ok(!/\\n\s+at /.test(text), text) //stack之'at'列
+    assert.ok(!text.includes('SECRET-SOURCE'), text)
+    assert.ok(!text.includes('function '), text)
+    assert.ok(!text.includes('pa55word'), text)
+    assert.ok(!text.includes('user:'), text)
+}
+
+
+//MSG_SERIALIZE, 函數之回傳值無法經JSON傳輸時之固定詞彙
+let MSG_SERIALIZE = 'can not serialize output'
+
+
+//NO_OUTPUT, 回覆不帶output鍵之期望值標記
+let NO_OUTPUT = Symbol('no output key')
+
+
+//UNSENDABLE, 回傳值無法經JSON傳輸之函數
+let UNSENDABLE = [
+    ['function', async () => function secretSource() {
+        return 'SECRET-SOURCE'
+    }],
+    ['async function value', async () => async () => 'SECRET-SOURCE'],
+    ['class', async () => class SecretSource {}],
+    ['symbol', async () => Symbol('s')],
+    ['object whose toJSON returns undefined', async () => ({ a: 1, toJSON: () => undefined })],
+    ['BigInt', async () => 1n],
+    ['object holding a BigInt', async () => ({ n: 1n })],
+    ['circular object', async () => {
+        let o = { a: 1 }
+        o.o = o
+        return o
+    }],
+    ['object whose toJSON throws', async () => ({
+        toJSON() {
+            throw new Error('toJSON boom')
+        },
+    })],
+    ['object whose toJSON getter throws', async () => Object.defineProperty({}, 'toJSON', {
+        enumerable: true,
+        get() {
+            throw new Error('getter boom')
+        },
+    })],
+]
+
+
+//SENDABLE, 回傳值可傳輸或原本即省略者: 期望之回覆output與修改前同
+let SENDABLE = [
+    ['undefined', async () => undefined, NO_OUTPUT],
+    ['null', async () => null, null],
+    ['NaN', async () => NaN, null],
+    ['zero', async () => 0, 0],
+    ['empty string', async () => '', ''],
+    ['false', async () => false, false],
+    ['string', async () => 'x', 'x'],
+    ['array', async () => [1, 'a', null], [1, 'a', null]],
+    ['object holding a function and a symbol (the members are dropped)', async () => ({ a: 1, f: () => 'SECRET-SOURCE', s: Symbol('s') }), { a: 1 }],
+    ['Date', async () => new Date(0), '1970-01-01T00:00:00.000Z'],
+    ['object whose toJSON returns a value', async () => ({ toJSON: () => ({ z: 1 }) }), { z: 1 }],
+    ['object with a toJSON member that is not a function', async () => ({ toJSON: 5 }), { toJSON: 5 }],
+]
 
 
 //withBoot, 啟動後執行fn, 結束一定停止
@@ -516,17 +584,17 @@ for (let mode of ['external', 'standalone']) {
                     let o = {}
                     o.o = o
                     return Promise.reject(o)
-                }, { err: '[object Object]' }],
+                }, { err: '{"o":"[Circular]"}' }],
                 ['reject circular object with null prototype (String() of it throws)', function() {
                     let o = Object.create(null)
                     o.o = o
                     return Promise.reject(o)
-                }, { err: 'unknown error' }],
+                }, { err: '{"o":"[Circular]"}' }],
                 ['throw circular object with null prototype (sync)', function() {
                     let o = Object.create(null)
                     o.o = o
                     throw o
-                }, { err: 'unknown error' }],
+                }, { err: '{"o":"[Circular]"}' }],
                 ['reject Error whose message getter throws', function() {
                     let e = new Error('x')
                     Object.defineProperty(e, 'message', {
@@ -535,7 +603,7 @@ for (let mode of ['external', 'standalone']) {
                         },
                     })
                     return Promise.reject(e)
-                }, { err: 'unknown error' }],
+                }, { err: '[Getter/Setter]', name: 'Error' }],
                 ['reject object whose toString throws and which is circular', function() {
                     let o = {
                         toString() {
@@ -544,7 +612,59 @@ for (let mode of ['external', 'standalone']) {
                     }
                     o.o = o
                     return Promise.reject(o)
-                }, { err: 'unknown error' }],
+                }, { err: '{"o":"[Circular]"}' }],
+
+                //以下依wsemi cvErr: 函數不送原始碼, 憑證遮蔽, code只收有限數字或非空字串, 他realm之錯誤視為錯誤
+                ['throw a function (its source is not sent)', function() {
+                    throw function secretSource() { //eslint-disable-line no-throw-literal
+                        return 'SECRET-SOURCE'
+                    }
+                }, { err: '[Function]' }],
+                ['reject a class (its source is not sent)', () => Promise.reject(class SecretSource {}), { err: '[Function]' }],
+                ['reject object whose message is a function', () => Promise.reject({
+                    message: function secretSource() {
+                        return 'SECRET-SOURCE'
+                    },
+                }), { err: '[Function]' }],
+                ['Error with a connection string in its message', () => Promise.reject(new Error('connect mongodb://user:pa55word@db.local/x')), { err: 'connect mongodb://***@db.local/x', name: 'Error' }],
+                ['reject string with a connection string', () => Promise.reject('connect mongodb://user:pa55word@db.local/x'), { err: 'connect mongodb://***@db.local/x' }],
+                ['reject object with a password key', () => Promise.reject({ password: 'pa55word', a: 1 }), { err: '{"password":"***","a":1}' }],
+                ['reject non-Error object with a string message', () => Promise.reject({ message: 'm', code: 'E1' }), { err: 'm' }],
+                ['reject plain object with name and message', () => Promise.reject({ name: 'N', message: 'm' }), { err: 'm' }],
+                ['reject class instance with name, message and code (seen as an error)', function() {
+                    class Fail {
+                        constructor() {
+                            this.name = 'N'
+                            this.message = 'm'
+                            this.code = 'C'
+                        }
+                    }
+                    return Promise.reject(new Fail())
+                }, { err: 'm', name: 'N', code: 'C' }],
+                ['reject object with a non-string message', () => Promise.reject({ message: 5, a: 1 }), { err: '5' }],
+                ['reject object with an empty message', () => Promise.reject({ message: '', a: 1 }), { err: 'unknown error' }],
+                ['Error with code 0', () => Promise.reject(Object.assign(new Error('m'), { code: 0 })), { err: 'm', name: 'Error', code: 0 }],
+                ['Error with empty string code', () => Promise.reject(Object.assign(new Error('m'), { code: '' })), { err: 'm', name: 'Error' }],
+                ['Error with NaN code', () => Promise.reject(Object.assign(new Error('m'), { code: NaN })), { err: 'm', name: 'Error' }],
+                ['Error with Infinity code', () => Promise.reject(Object.assign(new Error('m'), { code: Infinity })), { err: 'm', name: 'Error' }],
+                ['Error with boolean code', () => Promise.reject(Object.assign(new Error('m'), { code: true })), { err: 'm', name: 'Error' }],
+                ['Error from another realm (vm)', () => Promise.reject(vm.runInNewContext('new RangeError("other realm")')), { err: 'other realm', name: 'RangeError' }],
+                ['Error with empty name', () => Promise.reject(Object.assign(new Error('m'), { name: '' })), { err: 'm' }],
+                ['Error with a non-string name', () => Promise.reject(Object.assign(new Error('m'), { name: 5 })), { err: 'm' }],
+                ['Error with a non-string message', () => Promise.reject(Object.assign(new Error(), { message: 5 })), { err: 'Error', name: 'Error' }],
+                ['Error with empty message and name', () => Promise.reject(Object.assign(new Error(''), { name: '' })), { err: 'unknown error' }],
+                ['Error with empty message and a cause (cause is not sent)', () => Promise.reject(new Error('', { cause: new Error('SECRET-SOURCE') })), { err: 'Error', name: 'Error' }],
+                ['reject empty string', () => Promise.reject(''), { err: 'unknown error' }],
+                ['reject boolean', () => Promise.reject(false), { err: 'false' }],
+                ['reject NaN', () => Promise.reject(NaN), { err: 'NaN' }],
+                ['reject Infinity', () => Promise.reject(Infinity), { err: 'Infinity' }],
+                ['reject bigint', () => Promise.reject(10n), { err: '10' }],
+                ['reject array', () => Promise.reject([1, 'a']), { err: '[1,"a"]' }],
+                ['reject Date', () => Promise.reject(new Date(0)), { err: '1970-01-01T00:00:00.000Z' }],
+                ['reject Map', () => Promise.reject(new Map([['a', 1]])), { err: '[object Map]' }],
+                ['reject RegExp', () => Promise.reject(/ab/g), { err: '/ab/g' }],
+                ['reject Buffer', () => Promise.reject(Buffer.from('ab')), { err: '[Binary 2 bytes]' }],
+                ['reject object whose toJSON returns undefined', () => Promise.reject({ toJSON: () => undefined, a: 1 }), { err: 'unknown error' }],
             ]
             for (let [title, fn, expected] of cases) {
                 it(`${title}: answers {err} with reject flag, not a 500, no stack, no unhandled rejection`, async function() {
@@ -557,7 +677,7 @@ for (let mode of ['external', 'standalone']) {
                         assert.equal(result.status, 200)
                         assert.deepEqual(result.body.output, expected)
                         assert.equal(result.body.reject, true)
-                        assert.ok(!result.text.includes('.mjs')) //不含stack(檔案路徑)
+                        assertCleanReply(result.text) //不含stack、函數原始碼與憑證原文
                         let r = await call(u, 'add', { p1: 1, p2: 2 }) //其後仍可正常呼叫
                         assert.equal(r.body.output, 3)
                     })
@@ -585,18 +705,61 @@ for (let mode of ['external', 'standalone']) {
                 })
             })
 
-            it('unserializable output stays a server error (unchanged) and the server keeps working', async function() {
-                let funcs = { ...mkFuncs([]), big: async () => ({ n: 1n }) }
-                await withBoot(mode, { funcs }, async function(u) {
-                    let { result, unhandled } = await collectUnhandled(function() {
-                        return call(u, 'big')
+        })
+
+        describe('function output that can not be sent', function() {
+
+            for (let [title, fn] of UNSENDABLE) {
+                it(`${title}: answers ${MSG_SERIALIZE} with reject flag, not a 500, and the server keeps working`, async function() {
+                    let funcs = { ...mkFuncs([]), out: fn }
+                    await withBoot(mode, { funcs }, async function(u) {
+                        let { result, unhandled } = await collectUnhandled(function() {
+                            return call(u, 'out', { p1: 1 })
+                        })
+                        assert.deepEqual(unhandled, [])
+                        assert.equal(result.status, 200)
+                        //回覆之形狀與其他回覆同: 回顯請求欄位(除input), 加output與reject
+                        assert.deepEqual(result.body, { clientId: 'c1', token: 'tk', func: 'out', output: { err: MSG_SERIALIZE }, reject: true })
+                        assertCleanReply(result.text)
+                        let r = await call(u, 'add', { p1: 1, p2: 2 })
+                        assert.equal(r.body.output, 3)
                     })
-                    assert.deepEqual(unhandled, [])
-                    assert.equal(result.status, 500)
-                    let r = await call(u, 'add', { p1: 1, p2: 2 })
-                    assert.equal(r.body.output, 3)
                 })
+            }
+
+            it('a plain object output without toJSON is serialized once (no extra pass to check it)', async function() {
+                let reads = 0
+                let funcs = {
+                    out: async () => ({
+                        get a() {
+                            reads += 1
+                            return 1
+                        },
+                    }),
+                }
+                await withBoot(mode, { funcs }, async function(u) {
+                    let r = await call(u, 'out')
+                    assert.deepEqual(r.body.output, { a: 1 })
+                })
+                assert.equal(reads, 1)
             })
+
+            for (let [title, fn, expected] of SENDABLE) {
+                it(`${title}: unchanged`, async function() {
+                    let funcs = { out: fn }
+                    await withBoot(mode, { funcs }, async function(u) {
+                        let r = await call(u, 'out')
+                        assert.equal(r.status, 200)
+                        assert.ok(!('reject' in r.body))
+                        if (expected === NO_OUTPUT) {
+                            assert.deepEqual(r.body, { clientId: 'c1', token: 'tk', func: 'out' }) //無output鍵
+                        }
+                        else {
+                            assert.deepEqual(r.body.output, expected)
+                        }
+                    })
+                })
+            }
 
         })
 
@@ -1385,6 +1548,250 @@ describe('WComorHapiServer(standalone, real Hapi on port 0)', function() {
             rh.restore()
             await rh.stopAll()
         }
+    })
+
+})
+
+
+//settled, 有界等待pm之落定, 回傳{ ok, v }(成功)或{ ok: false, e }(拒絕); 逾時即回{ hang: true }(不懸置)
+function settled(pm, ms = 3000) {
+    let t
+    return Promise.race([
+        pm.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+        new Promise(function(resolve) {
+            t = setTimeout(() => resolve({ hang: true }), ms)
+        }),
+    ]).finally(() => clearTimeout(t))
+}
+
+
+//withWo, 以外部hapi伺服器掛載funcs, 並以真實使用者端(token 'tk')取得操作物件
+async function withWo(funcs, fn) {
+    let host = await startHost(function(server) {
+        new WComorHapiServer({ serverHapi: server, funcs })
+    })
+    try {
+        let wo = await new WComorHapiClient({ url: host.url, token: 'tk' })
+        await fn(wo, host.url)
+    }
+    finally {
+        await host.stop()
+    }
+}
+
+
+describe('WComorHapiServer + WComorHapiClient (real HTTP): error replies through cvErr', function() {
+
+    //各案: [標題, 函數, 使用者端之拒絕值]
+    let cases = [
+        ['a thrown function: [Function], not its source', () => Promise.reject(function secretSource() {
+            return 'SECRET-SOURCE'
+        }), { err: '[Function]' }],
+        ['a message holding credentials: masked', () => Promise.reject(new Error('connect mongodb://user:pa55word@db.local/x')), { err: 'connect mongodb://***@db.local/x', name: 'Error' }],
+        ['a non-Error object with a string message: only the message', () => Promise.reject({ message: 'm', code: 'E1' }), { err: 'm' }],
+        ['an Error with an empty string code: no code', () => Promise.reject(Object.assign(new Error('m'), { code: '' })), { err: 'm', name: 'Error' }],
+        ['an Error with a NaN code: no code', () => Promise.reject(Object.assign(new Error('m'), { code: NaN })), { err: 'm', name: 'Error' }],
+        ['an Error with an Infinity code: no code', () => Promise.reject(Object.assign(new Error('m'), { code: -Infinity })), { err: 'm', name: 'Error' }],
+        ['an Error from another realm: an error, with name', () => Promise.reject(vm.runInNewContext('new RangeError("other realm")')), { err: 'other realm', name: 'RangeError' }],
+        ['an Error: unchanged', () => Promise.reject(Object.assign(new Error('boom'), { code: 'E_X' })), { err: 'boom', name: 'Error', code: 'E_X' }],
+        ['a string: unchanged', () => Promise.reject('plain'), { err: 'plain' }],
+        ['a plain object: unchanged', () => Promise.reject({ a: 1 }), { err: '{"a":1}' }],
+        ['undefined: unchanged', () => Promise.reject(), { err: 'undefined' }],
+        ['null: unchanged', () => Promise.reject(null), { err: 'null' }],
+    ]
+    for (let [title, fn, expected] of cases) {
+        it(`the client rejects — ${title}`, async function() {
+            await withWo({ bad: fn, add: async ({ p1, p2 }) => p1 + p2 }, async function(wo, url) {
+                let r = await settled(wo.bad({}))
+                assert.deepEqual(r, { ok: false, e: expected })
+                assertCleanReply((await call(url, 'bad')).text)
+                assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
+            })
+        })
+    }
+
+    for (let [title, fn] of UNSENDABLE) {
+        it(`the client rejects (no hang) when the output is a ${title}`, async function() {
+            await withWo({ out: fn, add: async ({ p1, p2 }) => p1 + p2 }, async function(wo) {
+                let r = await settled(wo.out({}))
+                assert.deepEqual(r, { ok: false, e: { err: MSG_SERIALIZE } })
+                assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
+            })
+        })
+    }
+
+    for (let [title, fn, expected] of SENDABLE) {
+        it(`the client resolves as before when the output is ${title}`, async function() {
+            await withWo({ out: fn }, async function(wo) {
+                let r = await settled(wo.out({}))
+                assert.deepEqual(r, { ok: true, v: expected === NO_OUTPUT ? undefined : expected })
+            })
+        })
+    }
+
+})
+
+
+describe('WComorHapiClient opt.token (real HTTP)', function() {
+
+    let MSG_TOKEN = 'invalid opt.token: must be a non-empty well-formed string'
+    let MSG_OPT = 'invalid opt: must be a readable object'
+
+    //withSeen, 伺服器記錄收到之請求數與authenticate收到之token
+    async function withSeen(fn) {
+        let seen = { requests: 0, tokens: [] }
+        let host = await startHost(function(server) {
+            server.ext('onRequest', function(req, h) {
+                seen.requests += 1
+                return h.continue
+            })
+            new WComorHapiServer({
+                serverHapi: server,
+                funcs: { add: async ({ p1, p2 }) => p1 + p2 },
+                authenticate: (t) => {
+                    seen.tokens.push(t)
+                    return true
+                },
+            })
+        })
+        try {
+            await fn(host.url, seen)
+        }
+        finally {
+            await host.stop()
+        }
+    }
+
+    for (let [title, token, want] of [
+        ['not given', undefined, '*'],
+        ['null', null, '*'],
+        ['a token', 'tk', 'tk'],
+        ['a token with non-ASCII, spaces and an emoji', ' 中文 token 😀 ', ' 中文 token 😀 '],
+    ]) {
+        it(`token ${title} is sent as ${JSON.stringify(want)}`, async function() {
+            await withSeen(async function(url, seen) {
+                let opt = token === undefined ? { url } : { url, token }
+                let wo = await new WComorHapiClient(opt)
+                assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
+                assert.deepEqual(seen.tokens, [want, want])
+            })
+        })
+    }
+
+    for (let [title, make] of [['undefined', () => new WComorHapiClient(undefined)], ['null', () => new WComorHapiClient(null)], ['not given', () => new WComorHapiClient()]]) {
+        it(`opt ${title} takes the defaults ('http://localhost:8080/api', '*')`, async function() {
+            await withSeen(async function(url, seen) {
+                //把使用者端送往預設網址之請求改送到本測試之伺服器(port 0), 仍為真實HTTP
+                let asked = []
+                let id = axios.interceptors.request.use(function(config) {
+                    asked.push(config.url)
+                    config.url = url
+                    return config
+                })
+                try {
+                    let wo = await make()
+                    assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
+                }
+                finally {
+                    axios.interceptors.request.eject(id)
+                }
+                assert.deepEqual(asked, ['http://localhost:8080/api', 'http://localhost:8080/api'])
+                assert.deepEqual(seen.tokens, ['*', '*'])
+            })
+        })
+    }
+
+    for (let [title, token] of [
+        ['an empty string', ''],
+        ['a number', 5],
+        ['zero', 0],
+        ['a boolean', true],
+        ['false', false],
+        ['an object', { toString: () => 'SECRET-SOURCE' }],
+        ['an array', ['SECRET-SOURCE']],
+        ['a function', () => 'SECRET-SOURCE'],
+        ['a lone high surrogate', 'SECRET\uD800'],
+        ['a lone low surrogate', '\uDC00SECRET'],
+    ]) {
+        it(`token ${title} rejects the constructor and sends nothing`, async function() {
+            await withSeen(async function(url, seen) {
+                let { result, unhandled } = await collectUnhandled(function() {
+                    return settled(new WComorHapiClient({ url, token }))
+                })
+                assert.deepEqual(unhandled, [])
+                assert.equal(result.ok, false)
+                assert.ok(result.e instanceof Error)
+                assert.equal(result.e.message, MSG_TOKEN)
+                assert.equal(seen.requests, 0)
+                assert.deepEqual(seen.tokens, [])
+            })
+        })
+    }
+
+    it('token read through an accessor that throws rejects the constructor, without echoing the accessor error', async function() {
+        await withSeen(async function(url, seen) {
+            let opt = {
+                url,
+                get token() {
+                    throw new Error('SECRET-SOURCE')
+                },
+            }
+            let r = await settled(new WComorHapiClient(opt))
+            assert.equal(r.e.message, MSG_TOKEN)
+            assert.equal(seen.requests, 0)
+        })
+    })
+
+    for (let [title, opt] of [
+        ['an array', ['tk']],
+        ['a number', 5],
+        ['a string', 'tk'],
+        ['a boolean', true],
+        ['a Map', new Map([['token', 'tk']])],
+        ['a class instance', new (class Cfg {})()],
+        ['a function', () => 'tk'],
+        ['a revoked proxy', (() => {
+            let { proxy, revoke } = Proxy.revocable({}, {})
+            revoke()
+            return proxy
+        })()],
+    ]) {
+        it(`opt given as ${title} rejects the constructor and sends nothing`, async function() {
+            await withSeen(async function(url, seen) {
+                let asked = []
+                let id = axios.interceptors.request.use(function(config) {
+                    asked.push(config.url)
+                    config.url = url //若誤取預設而送出, 改送到本測試之伺服器, 不碰本機之8080
+                    return config
+                })
+                let r
+                try {
+                    let c = await collectUnhandled(function() {
+                        return settled(new WComorHapiClient(opt))
+                    })
+                    assert.deepEqual(c.unhandled, [])
+                    r = c.result
+                }
+                finally {
+                    axios.interceptors.request.eject(id)
+                }
+                assert.equal(r.ok, false)
+                assert.equal(r.e.message, MSG_OPT)
+                assert.deepEqual(asked, [])
+                assert.equal(seen.requests, 0)
+            })
+        })
+    }
+
+    it('an invalid token is rejected also with opt.debug=true (no warning and no fallback to the default)', async function() {
+        await withSeen(async function(url, seen) {
+            getOptReader.resetWarned()
+            let msgs = []
+            let r = await settled(new WComorHapiClient({ url, token: 5, debug: true, funLog: (m) => msgs.push(m) }))
+            assert.equal(r.e.message, MSG_TOKEN)
+            assert.deepEqual(msgs, [])
+            assert.equal(seen.requests, 0)
+        })
     })
 
 })

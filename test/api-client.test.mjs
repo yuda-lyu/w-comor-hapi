@@ -90,13 +90,91 @@ describe('WComorHapiClient', function() {
             }
         })
 
-        it('url and token that are not non-empty strings take the defaults', async function() {
+        it('a url that is not a non-empty string takes the default', async function() {
             for (let v of ['', 0, 123, true, false, {}, [], null, undefined]) {
                 let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
                 axios.defaults.adapter = fn
-                await new WComorHapiClient({ url: v, token: v })
+                await new WComorHapiClient({ url: v })
                 assert.equal(reqs[0].url, 'http://localhost:8080/api', `url ${JSON.stringify(v)}`)
+            }
+        })
+
+        it('a token that is undefined or null takes the default', async function() {
+            for (let v of [null, undefined]) {
+                let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
+                axios.defaults.adapter = fn
+                await new WComorHapiClient({ token: v })
                 assert.equal(reqs[0].data.token, '*', `token ${JSON.stringify(v)}`)
+            }
+        })
+
+        it('an invalid token: the promise rejects, no request is sent, no reconnect timer is started, no other key is read', async function() {
+            let bad = ['', 0, 123, true, false, {}, [], () => 'tk', 'a\uD800', '\uDC00b', 'x\uD800y']
+            for (let v of bad) {
+                let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
+                axios.defaults.adapter = fn
+                let reads = []
+                let reconns = 0
+                let errs = []
+                let opt = {
+                    token: v,
+                    get url() {
+                        reads.push('url')
+                        return 'http://127.0.0.1:9/api'
+                    },
+                    get error() {
+                        reads.push('error')
+                        return (e) => errs.push(e)
+                    },
+                    get reconn() {
+                        reads.push('reconn')
+                        return () => reconns++
+                    },
+                }
+                let p = null
+                assert.doesNotThrow(() => {
+                    p = new WComorHapiClient(opt)
+                })
+                let e = await p.then(() => null, (err) => err)
+                assert.ok(e instanceof Error, `token ${String(v)}`)
+                assert.equal(e.message, 'invalid opt.token: must be a non-empty well-formed string')
+                mock.timers.tick(60000)
+                await tick()
+                await tick()
+                assert.deepEqual(reqs, [], `token ${String(v)}`)
+                assert.deepEqual(reads, [], `token ${String(v)}`)
+                assert.equal(reconns, 0)
+                assert.deepEqual(errs, [])
+            }
+        })
+
+        it('token is read before the other keys', async function() {
+            let { fn } = mkAdapter(() => getFuncsAns([]))
+            axios.defaults.adapter = fn
+            let reads = []
+            let opt = {}
+            for (let k of ['url', 'error', 'reconn', 'token']) { //定義順序刻意把token放最後
+                Object.defineProperty(opt, k, {
+                    enumerable: true,
+                    get() {
+                        reads.push(k)
+                        return k === 'token' ? 'tk' : undefined
+                    },
+                })
+            }
+            await new WComorHapiClient(opt)
+            assert.equal(reads[0], 'token')
+            assert.deepEqual(reads.slice().sort(), ['error', 'reconn', 'token', 'url']) //每鍵一次
+        })
+
+        it('opt that is not a plain object: the promise rejects and nothing is sent', async function() {
+            for (let v of [[], ['tk'], 5, 'tk', true, new Map(), new (class Cfg {})(), () => {}]) {
+                let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
+                axios.defaults.adapter = fn
+                let e = await new WComorHapiClient(v).then(() => null, (err) => err)
+                assert.equal(e && e.message, 'invalid opt: must be a readable object', String(v))
+                mock.timers.tick(60000)
+                assert.deepEqual(reqs, [])
             }
         })
 
@@ -105,10 +183,9 @@ describe('WComorHapiClient', function() {
             axios.defaults.adapter = fn
             getOptReader.resetWarned()
             let msgs = []
-            await new WComorHapiClient({ debug: true, funLog: (m) => msgs.push(m), url: 5, token: 5, error: 5, reconn: 5 })
+            await new WComorHapiClient({ debug: true, funLog: (m) => msgs.push(m), url: 5, error: 5, reconn: 5 })
             assert.deepEqual(msgs, [
                 '[w-comor-hapi WComorHapiClient] invalid opt.url: must be a non-empty string, using default \'http://localhost:8080/api\'',
-                '[w-comor-hapi WComorHapiClient] invalid opt.token: must be a non-empty string, using default \'*\'',
                 '[w-comor-hapi WComorHapiClient] invalid opt.error: must be a function, using default none',
                 '[w-comor-hapi WComorHapiClient] invalid opt.reconn: must be a function, using default none',
             ])

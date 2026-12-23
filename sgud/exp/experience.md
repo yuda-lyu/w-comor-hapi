@@ -2,6 +2,14 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## 2026-12-22 錯誤回覆改用 wsemi `cvErr`、無法傳輸之回傳值、使用者端 `token`(ch1209)
+
+- **換用共用函數前,先拿同一批值對「舊寫法」與「新函數」對拍**:任務表只列幾類差異、其餘寫「不變」,實際對拍出的差異多很多(`code`/`name` 為空字串即不帶、非字串 `message`、`Date`/`Map`/`Set`/`RegExp`/`Buffer`、`toJSON` 回傳 `undefined`、循環物件由 `[object Object]` 改送遮蔽後之內容、存取器拋錯)。README 之行為變更與既有斷言之改寫依對拍結果寫,不照抄任務表。
+- **`JSON.stringify` 對函數、Symbol、`toJSON` 回傳 `undefined` 者不拋錯,只是省略鍵**:回覆缺 `output` 時,使用者端把它當成功 resolve `undefined`。只靠序列化之 `try/catch` 接不到,須在組回覆前另判;只對「有 `toJSON` 之物件」試序列化,否則一般物件會被序列化兩次(getter 被讀兩次)。以「計數 getter 只讀一次」之案釘住(`mutcheck` 之 `&&`→`||` 存活即缺此案)。
+- **「回覆不含原始碼」用哨兵字串斷言**:被丟出之函數本文寫入固定哨兵,斷言連線上之原文不含哨兵、`function `、`\n    at `、`.mjs` 與帳密;只比函數全文會因跳脫而漏判。
+- **檢查實際連線上之原文**:使用者端看到的是解析後之物件,憑證與原始碼是否外洩須以 `axios` 取原始回覆文字(`responseType: 'text'`)斷言。
+- **交付前掃一次行內空白**:以「刪除行與新增行去全部空白後相同、去首尾空白後仍不同」之配對掃描 `git diff`;本次在被刪整段之下一行註解抓到少一格(`//report, `),lint 與測試皆不會發現。
+
 ## 2026-12-07 修正輪之續(authenticate/filterFuncs 嚴格、啟動與監聽函數失敗之回報)
 
 - **要觀察「埠被占用」須用真實占用,不用替身拋錯**:以 `net.createServer().listen(0, '127.0.0.1')` 占住一個埠,再讓 `Hapi.server` 之包裝(`realHapiAtZero(port)`)把被測物傳入之 `port` 強制改為該埠,hapi 才會真的以 `EADDRINUSE` 拒絕 `start()`;訊息只取錯誤型別與 `code`(`(Error EADDRINUSE)`),不含埠號。另以 `routes` 無效(`server.route` 拋錯、訊息含路由文字)驗證「訊息不得回顯內容」。
