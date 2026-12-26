@@ -3,7 +3,7 @@ import WComorHapiClient from './src/WComorHapiClient.mjs'
 
 let opt = {
     url: 'http://localhost:8080/api',
-    token: '*',
+    token: 'token-of-user',
     error: function(err) {
         console.log('client nodejs[port:8080]: error:', err)
     },
@@ -12,7 +12,9 @@ let opt = {
     },
 }
 
-new WComorHapiClient(opt)
+//client, 保留所回傳之Promise則可呼叫client.close()關閉使用者端
+let client = new WComorHapiClient(opt)
+client
     .then(function(wo) {
         console.log('client nodejs[port:8080]: funcs: ', wo)
 

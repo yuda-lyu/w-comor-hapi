@@ -4,18 +4,27 @@ import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
 import { tick } from './tools/hapiHelper.mjs'
+import { useNetGuard } from './tools/netGuard.mjs'
 
 
-//本檔以axios之自訂adapter攔截請求(不連網, 不綁埠), 逐筆記錄請求之url與內容
+//本檔以axios之自訂adapter攔截請求(不連網, 不綁埠), 逐筆記錄請求之url、內容與標頭所帶之token
 //用戶端失敗後固定1000ms以setTimeout重連, 以node:test之mock.timers換掉setTimeout, 使重連計時器不外溢到其他案
+useNetGuard()
 
 
-//mkAdapter, handler(data, n)回傳回應之data(物件), 拋錯則視為連線失敗; handler回傳永不resolve之Promise可使請求懸置
+//connErr, 模擬連線失敗之錯誤: axios於請求已建立而連線失敗時帶有request
+function connErr(msg) {
+    return Object.assign(new Error(msg), { request: {} })
+}
+
+
+//mkAdapter, handler(data, n)回傳回應之data(物件), 拋出connErr()則視為連線失敗; handler回傳永不resolve之Promise可使請求懸置
 function mkAdapter(handler) {
     let reqs = []
     let fn = async function(config) {
         let data = JSON.parse(config.data)
-        reqs.push({ url: config.url, data })
+        let m = /^Bearer (\S+)$/.exec(config.headers.get('Authorization'))
+        reqs.push({ url: config.url, data, token: decodeURIComponent(m[1]) })
         let r = await handler(data, reqs.length)
         return { data: r, status: 200, statusText: 'OK', headers: {}, config, request: {} }
     }
@@ -57,7 +66,8 @@ describe('WComorHapiClient', function() {
             assert.deepEqual(wo, {})
             assert.equal(reqs.length, 1)
             assert.equal(reqs[0].url, 'http://localhost:8080/api')
-            assert.equal(reqs[0].data.token, '*')
+            assert.equal(reqs[0].token, '*')
+            assert.deepEqual(Object.keys(reqs[0].data).sort(), ['clientId', 'func', 'input']) //本文不含token
             assert.equal(reqs[0].data.func, 'getFuncs')
             assert.deepEqual(Object.keys(opt), [])
         })
@@ -68,7 +78,7 @@ describe('WComorHapiClient', function() {
             let opt = { url: 'http://127.0.0.1:9/x' }
             await new WComorHapiClient(opt)
             assert.equal(reqs[0].url, 'http://127.0.0.1:9/x')
-            assert.equal(reqs[0].data.token, '*')
+            assert.equal(reqs[0].token, '*')
             assert.deepEqual(opt, { url: 'http://127.0.0.1:9/x' })
         })
 
@@ -77,7 +87,8 @@ describe('WComorHapiClient', function() {
             axios.defaults.adapter = fn
             await new WComorHapiClient({ url: 'http://127.0.0.1:9/rpc', token: 'my-token' })
             assert.equal(reqs[0].url, 'http://127.0.0.1:9/rpc')
-            assert.equal(reqs[0].data.token, 'my-token')
+            assert.equal(reqs[0].token, 'my-token')
+            assert.ok(!('token' in reqs[0].data))
         })
 
         it('opt not given (no argument, undefined, null) means defaults', async function() {
@@ -86,12 +97,12 @@ describe('WComorHapiClient', function() {
                 axios.defaults.adapter = fn
                 await make()
                 assert.equal(reqs[0].url, 'http://localhost:8080/api')
-                assert.equal(reqs[0].data.token, '*')
+                assert.equal(reqs[0].token, '*')
             }
         })
 
-        it('a url that is not a non-empty string takes the default', async function() {
-            for (let v of ['', 0, 123, true, false, {}, [], null, undefined]) {
+        it('a url that is undefined or null takes the default', async function() {
+            for (let v of [null, undefined]) {
                 let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
                 axios.defaults.adapter = fn
                 await new WComorHapiClient({ url: v })
@@ -104,7 +115,7 @@ describe('WComorHapiClient', function() {
                 let { fn, reqs } = mkAdapter(() => getFuncsAns([]))
                 axios.defaults.adapter = fn
                 await new WComorHapiClient({ token: v })
-                assert.equal(reqs[0].data.token, '*', `token ${JSON.stringify(v)}`)
+                assert.equal(reqs[0].token, '*', `token ${JSON.stringify(v)}`)
             }
         })
 
@@ -183,10 +194,10 @@ describe('WComorHapiClient', function() {
             axios.defaults.adapter = fn
             getOptReader.resetWarned()
             let msgs = []
-            await new WComorHapiClient({ debug: true, funLog: (m) => msgs.push(m), url: 5, error: 5, reconn: 5 })
-            assert.deepEqual(msgs, [
-                '[w-comor-hapi WComorHapiClient] invalid opt.url: must be a non-empty string, using default \'http://localhost:8080/api\'',
+            await new WComorHapiClient({ debug: true, funLog: (m) => msgs.push(m), url: 'http://127.0.0.1:9/api', token: 'tk', error: 5, reconn: 5, mode: 'x' })
+            assert.deepEqual(msgs.sort(), [
                 '[w-comor-hapi WComorHapiClient] invalid opt.error: must be a function, using default none',
+                '[w-comor-hapi WComorHapiClient] invalid opt.mode: unknown option, ignored',
                 '[w-comor-hapi WComorHapiClient] invalid opt.reconn: must be a function, using default none',
             ])
         })
@@ -216,10 +227,11 @@ describe('WComorHapiClient', function() {
             assert.equal(typeof wo.add, 'function')
             assert.equal(typeof wo.group.plus, 'function')
             assert.equal(await wo.group.plus({ p1: 1 }), 'group.plus')
-            let last = reqs[reqs.length - 1].data
-            assert.equal(last.func, 'group.plus')
-            assert.deepEqual(last.input, { p1: 1 })
+            let last = reqs[reqs.length - 1]
+            assert.equal(last.data.func, 'group.plus')
+            assert.deepEqual(last.data.input, { p1: 1 })
             assert.equal(last.token, 'tk')
+            assert.ok(!('token' in last.data))
         })
 
         it('an empty funcs array is valid and resolves an empty object', async function() {
@@ -264,7 +276,7 @@ describe('WComorHapiClient', function() {
             let reconns = 0
             let { fn, reqs } = mkAdapter((d, n) => {
                 if (n === 1) {
-                    throw new Error('ECONNREFUSED 127.0.0.1:9')
+                    throw connErr('ECONNREFUSED 127.0.0.1:9')
                 }
                 return getFuncsAns(['add'])
             })
@@ -292,7 +304,7 @@ describe('WComorHapiClient', function() {
         it('error and reconn that are not functions are skipped', async function() {
             let { fn, reqs } = mkAdapter((d, n) => {
                 if (n === 1) {
-                    throw new Error('down')
+                    throw connErr('down')
                 }
                 return getFuncsAns([])
             })

@@ -2,32 +2,42 @@
 
 本檔記載已開發功能之最新狀態(只記現況,不寫過程;過程寫入`sgud/exp/experience.md`).規則帳本為藍圖(`sgud/rule/rulebook.md`),兩者比對即知尚未做到者.
 
-更新日:2026-12-22.套件版本 1.1.74;下列第 1209、1218 項(錯誤回覆改用 wsemi `cvErr`、無法傳輸之回傳值、使用者端 `token`)之改動晚於 1.1.74,須 wsemi ≥ 1.9.122(`cvErr` 之起始版).
+更新日:2026-12-26.套件版本 1.1.75;下列驗證早於本體、回覆形狀、`gate`、關閉等改動晚於 1.1.75,須 wsemi ≥ 1.9.127.伺服端與使用者端須同時升級.
 
 ## 功能現況
 
 | 功能 | 狀態 | 規則帳本 | 測試檔 |
 |---|---|---|---|
-| 伺服器端獨立啟動(`new WComorHapiServer(opt)` 自建 hapi 伺服器) | 完成;`port` 給了而無效即拒,未給取 8080;啟動失敗(埠被占用、`routes` 無效、`Hapi.server` 拋錯)不成為 unhandled rejection,交 `opt.funLog` 或 `console.warn` 回報,建構子仍不回傳把手 | R2、R12 | `test/api-server.test.mjs`(`Hapi.server` 替身與包裝;被占用之埠以本機 net 伺服器重現) |
-| 伺服器端掛入外部 hapi 伺服器(`opt.serverHapi`) | 完成(舊版因 `cloneDeep` 而完全不可用) | R1、R3 | `test/api-server.test.mjs` |
-| 驗證(`opt.authenticate`) | 完成;拋錯、reject 為不通過,支援非 Promise 回傳;給了而非函數即於建構時拋 `invalid opt.authenticate: must be a function`(`undefined`、`null` 為未給) | R4、R11 | `test/api-server.test.mjs` |
-| 依 token 過濾可用函數(`opt.filterFuncs`) | 完成;每次 `getFuncs` 與每次呼叫皆依該 token 計算並驗證;給了而非函數即於建構時拋 `invalid opt.filterFuncs: must be a function` | R5、R11 | `test/api-server.test.mjs` |
-| 函數呼叫與錯誤處置 | 完成;拋錯或 reject 回 wsemi `cvErr` 之 `{ err, name?, code? }` 加 `reject: true`(憑證遮蔽、拋出函數為 `[Function]`、不含 stack 與 cause);回傳值無法經 JSON 傳輸(函數、Symbol、`toJSON` 回傳 `undefined`、BigInt、循環參照、`toJSON` 拋錯)回 `{ err: 'can not serialize output' }` 加 `reject: true`,回傳 `undefined` 者回覆不帶 `output`;請求夾帶之 `reject` 欄位清除;固定詞彙之錯誤訊息(`can not find function`、`can not authenticate token`、`can not serialize output`) | R6、R7、R8、R13 | `test/api-server.test.mjs` |
-| 使用者端(`WComorHapiClient`) | 完成;opt 不寫回、`funcs` 須為陣列、遇 `reject: true` 即 reject;`opt.token` 給了而無效(含 `opt` 非一般物件)即 reject 建構之 Promise(不連線、不起計時器),未給取 `'*'` | R1、R7、R9、R14 | `test/api-client.test.mjs`、`test/api-server.test.mjs`(整合) |
-| `onClientChange(clients, opt)` | 完成;`opt` 為生效設定之淺層複本(僅在給了 `onClientChange` 時複製,複製遇拋錯之存取器則只帶生效之 `port`、`apiName`、`routes`);監聽函數拋錯或回傳之 rejection 不影響請求,交 `opt.funLog` 或 `console.warn` 回報(`reason: 'onClientChange'`) | R10、R12 | `test/api-server.test.mjs` |
+| 伺服器端獨立啟動 | 完成;建構子回傳 Promise,開始監聽後 resolve `{ port, close }`,啟動失敗以原錯誤 reject;`port`(0~65535)與 `host` 給了而無效即拒 | R2、R21 | `api-server`、`api-server-setup` |
+| 伺服器端掛入外部 hapi 伺服器(`opt.serverHapi`) | 完成;建構當下掛載,resolve `{ port: null, close }`;`close()` 不停止該伺服器,本套件之路由其後回 503,重複呼叫與重入皆得同一個 Promise;該伺服器以 `routes.ext` 設之擴充對 api 路由照常生效 | R1、R3、R21、R25 | `api-server`、`api-server-setup`、`api-server-guard`、`api-close-reentry` |
+| 請求目標不含路徑者回 400(自建與外部伺服器) | 完成 | R27 | `api-server-guard` |
+| 驗證(`opt.authenticate`) | 完成;權杖由標頭 `Authorization` 取得,於讀取本體前驗證,恰為 `true` 才通過,不通過為 HTTP 401;非同步者以 `opt.checkTimeoutMs` 限時;未給者放行並提示一次 | R4、R11、R15、R20 | `api-server-guard`、`api-server`、`api-server-setup` |
+| 依 token 過濾可用函數(`opt.filterFuncs`) | 完成;每次 `getFuncs` 與每次呼叫(含不存在之函數)皆先執行;失敗為 `can not filter functions` | R5、R11 | `api-server`、`api-server-setup` |
+| 請求本體之限制 | 完成;只收 JSON、上限 `opt.maxMessageBytes`(預設 100 MB)、收完本體有時限.JSON 之元素數沒有獨立上限(D3 未完全滿足) | R16 | `api-server-guard` |
+| 函數呼叫與回覆 | 完成;回覆一律為 JSON,鍵只有 `output` 與 `reject`,不含請求內容;函數之回傳值只序列化一次,無法傳輸與序列化後消失者為 `can not serialize output`;凡函數沒有正常完成者皆帶 `reject: true`;HTTP 錯誤之本文為同一形狀,另組回覆而不改寫錯誤物件 | R6、R7、R8、R13、R17、R18 | `api-server-guard`、`api-server`、`api-transfer`、`unit-util` |
+| `getFuncs` 為保留名稱 | 完成;`opt.funcs` 有同名者不列入名單、不執行,啟動時提示一次 | R29 | `api-transfer` |
+| 應用端交出之串流開啟或關閉失敗時服務照常;請求本體之後還有不合語法之內容者回 400 而服務照常 | 完成;前者只包自建伺服器之 `opt.routes`,後者自建伺服器之全部路由,外部伺服器只及於本套件之 api 路由 | R30 | `api-server-stream` |
+| 自訂路由(`opt.routes`) | 部分;須寫 `gate`:`'public'` 與 `'login'` 已提供,[須某權限]未提供(由處理函數自行判斷) | R19、R24 | `api-server-setup` |
+| `onClientChange(clients, opt)` | 完成;只計已通過驗證之請求,`clients` 與 `opt` 為複本,`headers` 不含權杖,`info` 為純資料複本 | R10、R12 | `api-server`、`api-server-setup` |
+| 診斷(`opt.funLog`、`opt.logDetail`) | 完成;第 1、2 引數不含錯誤訊息文字,第 3 引數為遮憑證後之錯誤 | R12、R20 | `api-server-setup`、`api-server-guard` |
+| 使用者端(`WComorHapiClient`) | 完成;`token`、`url` 給了而無效即拒,`url` 帶使用者名稱或密碼者、去頭尾空白後仍含空白或控制字元者亦拒;網址無效依網址本身判定;權杖與本體不受全域攔截器與 `axios.defaults.auth` 影響;被拒之呼叫 reject;取得名單失敗每次嘗試通知一次並每秒重試;`opt.error`、`opt.reconn` 拋錯不影響重試與其後之呼叫,該錯誤仍浮現為未捕捉之例外;函數名稱以路徑判斷,互為前段者皆可呼叫且與名單次序無關,無法綁定之名稱與 `then`(含其他寫法)整個略過而不留下空的上層;輸入只序列化一次,無法傳輸者不送出;可 `close()`,於回呼內或輸入序列化途中呼叫者亦同,其後不再通知任何回呼;上傳、下載模式已移除 | R9、R14、R18、R21、R22、R23、R26、R28 | `api-client`、`api-client-guard`、`api-callback`、`api-close-reentry`、`api-transfer`、`api-server`(整合) |
 
 ## 已知缺口與待辦
 
-- 不做之站點(CH3、CH4、CH11、CH12)與觀察到而未處置者,見帳本〈站點全集〉與〈已知限制與觀察〉。
-- 主控之裁示皆已落地或有結論(見帳本〈已裁示〉);函數 resolve `undefined` 之回覆不帶 `output`(維持)。
-- 使用者端下載模式(`input.mode === 'download file'`,axios `responseType: 'blob'`):成功與失敗之呼叫皆 resolve `undefined`,`reject` 旗標讀不到(修前即然),見帳本〈已知限制與觀察〉。
-- 伺服器建構子不回傳控制把手(無法關閉獨立啟動之伺服器):評估為生命週期設計(`close()`、`ready`、外部伺服器之所有權、`new` 之回傳值取代實例),依裁示不做,評估見帳本〈已知限制與觀察〉第一則;若要做須另案。
+- JSON 元素數之獨立上限:待 wsemi 提供計數函數後,同族四套件同改(帳本〈已知限制與觀察〉)。
+- `opt.routes` 之[須某權限]一類:待改用共用之把關套件時提供(R19)。
+- 應用端自己掛在外部伺服器上之路由,其串流與請求本體由應用端自理(帳本 R30)。
+- 不做之項目與理由見帳本〈不做〉與〈站點全集〉之 CH3、CH4、CH11、CH12;其餘觀察見〈已知限制與觀察〉。
 
 ## 最近一次驗證
 
-### ch1209(2026-12-22)
+### ex1533b(2026-12-26)
 
-- 全套(`npm test`,3 檔)413 案全綠,連跑無偶發;序列配置之複本目錄亦 413 案全綠;`api-server`(386 案)、`api-client`(26 案)各單獨連跑 20 次無紅。
-- 修前紅:改前之 `src` 跑同一批新測試為 287 過 124 敗,敗者皆為本輪改變之行為。
-- `mutcheck`(只涵蓋本輪改動行,48 個變異):46 殺;存活 2 者其一補案後轉殺,其一等價。
-- ESLint 0 錯(`src/WComorHapiServer.mjs` 之 3 個 `object-shorthand` 警告為修前即有)、JSDoc 無 ERROR、readme-lint 通過。
+- 範圍:輸入與輸出只序列化一次、`getFuncs` 為保留名稱、不留空的上層、`close()` 之重入與其後之通知、網址與 `opt.funcs` 之檢查、陣列子類別(R6、R13、R18、R21、R22、R28、R29),應用端之串流與請求本體之處理(R30)。Node v26.15.1、hapi 21.4.14、axios 1.22.0、wsemi 1.9.127。
+- 全套 `npm test` 現有 815 案(`all` 1、`api-callback` 5、`api-client-guard` 166、`api-client` 26、`api-close-reentry` 14、`api-server-guard` 88、`api-server-setup` 64、`api-server-stream` 21、`api-server` 389、`api-transfer` 30、`unit-util` 11) 0 失敗。ESLint 0 錯。
+- 其後之獨立複審另修三處:頁面設有 `axios.defaults.responseType` 者照常取得名單與結果;HTTP 錯誤之本文為 `false`、`0` 者照交;與 api 同路徑而不同方法之自訂路由同樣經 `holdBody`。共補 6 案並加寬 3 案,皆先見其紅;全套 821 案、0 失敗。
+- 以改動前之 `src` 跑新增之案會紅;29 項改動逐項改回皆使測試轉紅,惟 `notify` 於使用者端為第二層判定(兩個通知處在已關閉時都到不了),單獨拿掉不影響結果。
+- 請求本體與串流之盤查:自建 175 格、掛入外部伺服器 75 格、伺服器時限 30 格、串流 51 格,本體之後另有內容者自建 360 格、掛入 264 格,服務皆照常。
+- 機械變異檢查(相對本輪動工前之改動行與 `src/util/`,不抽樣):275 項,尚未執行(`src/util/` 58、使用者端 60、伺服端 157)。
+- 更早之改動行(937 項)只判定過 71 項(2026-12-25),其餘 866 項未跑。
+- 未驗:瀏覽器之 XHR adapter 與以頁面網址為基底之判定(只以替身測);`web.html` 只讀碼核對;`dist` 未重建(試打包可成)。

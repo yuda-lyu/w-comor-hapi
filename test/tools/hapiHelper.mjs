@@ -1,16 +1,57 @@
+import { EventEmitter } from 'node:events'
+import http from 'node:http'
 import net from 'node:net'
 import Hapi from '@hapi/hapi'
+import WComorHapiServer from '../../src/WComorHapiServer.mjs'
+import './netGuard.mjs' //擋下非本機之連線, 並使該案轉紅
 
 
 //載入時取得之真實Hapi.server(其後測試會暫時換掉Hapi.server)
 let realServer = Hapi.server
 
 
-//sleep, 僅供讓出事件迴圈用
+//載入時取得之真實計時器(測試會以mock.timers換掉setTimeout)
+let realSetTimeout = setTimeout
+let realClearTimeout = clearTimeout
+
+
+//DENY, 驗證不通過之回覆本文
+let DENY = '{"output":{"err":"can not authenticate token"},"reject":true}'
+
+
+//tick, 僅供讓出事件迴圈用
 function tick() {
     return new Promise(function(resolve) {
         setImmediate(resolve)
     })
+}
+
+
+/**
+ * 有界等待f()成立(每次讓出事件迴圈後重看, 不受mock.timers影響), 逾時即拋錯
+ */
+async function until(f, what = 'condition', ms = 4000) {
+    let t0 = performance.now()
+    while (!f()) {
+        if (performance.now() - t0 > ms) {
+            throw new Error(`timeout waiting for ${what}`)
+        }
+        await tick()
+    }
+}
+
+
+/**
+ * 有界等待pm之落定, 回傳{ ok: true, v }(成功)、{ ok: false, e }(拒絕)或{ hang: true }(逾時), 不懸置
+ */
+function settled(pm, ms = 3000) {
+    let t
+    return Promise.race([
+        pm.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
+        new Promise(function(resolve) {
+            t = realSetTimeout(() => resolve({ hang: true }), ms)
+        }),
+    ]).finally(() => realClearTimeout(t))
 }
 
 
@@ -21,7 +62,7 @@ function tick() {
  * @returns {Promise<{server: Object, url: String, stop: Function}>} url為`${uri}/api`
  */
 async function startHost(mount) {
-    let server = realServer({ port: 0, host: '127.0.0.1', routes: { cors: true } })
+    let server = realServer({ port: 0, host: '127.0.0.1', routes: { cors: true }, debug: false })
     await mount(server)
     await server.start()
     return {
@@ -35,26 +76,111 @@ async function startHost(mount) {
 
 
 /**
- * POST JSON, 有界等待(逾時即拒絕, 供判定請求永懸)
+ * 依mode啟動WComorHapiServer: 'external'掛入本測試建立之hapi伺服器, 'standalone'由套件自建(port 0, 127.0.0.1)
+ * 未給funLog時不輸出診斷(明給undefined者除外)
  *
- * @returns {Promise<{status: Number, body: *, text: String}>}
+ * @returns {Promise<{url: String, srv: Object, server: Object, stop: Function}>} srv為套件回傳之{ port, close }, server為hapi伺服器(可取路由表)
  */
-async function post(url, data, ms = 4000) {
-    let res = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(data),
-        signal: AbortSignal.timeout(ms),
-    })
-    let text = await res.text()
-    let body = null
+async function boot(mode, opt) {
+    let apiName = typeof opt.apiName === 'string' && opt.apiName !== '' ? opt.apiName : 'api'
+    let o = { funLog: () => {}, ...opt }
+    if (mode === 'external') {
+        let srv
+        let h = await startHost(async function(server) {
+            srv = await new WComorHapiServer({ ...o, serverHapi: server })
+        })
+        return { url: `${h.server.info.uri}/${apiName}`, srv, server: h.server, stop: h.stop }
+    }
+    let rh = realHapi()
     try {
-        body = JSON.parse(text)
+        let srv = await new WComorHapiServer({ port: 0, host: '127.0.0.1', ...o })
+        return { url: `http://127.0.0.1:${srv.port}/${apiName}`, srv, server: rh.servers[0].server, stop: () => rh.stopAll() }
+    }
+    finally {
+        rh.restore()
+    }
+}
+
+
+/**
+ * 以boot啟動後執行fn(url, h), 結束一定停止
+ */
+async function withBoot(mode, opt, fn) {
+    let h = await boot(mode, opt)
+    try {
+        return await fn(h.url, h)
+    }
+    finally {
+        await h.stop()
+    }
+}
+
+
+/**
+ * 送出請求, 可指定方法、標頭與原始本文, 有界等待(逾時即拒絕, 供判定請求永懸)
+ *
+ * @returns {Promise<{status: Number, headers: Headers, body: *, text: String}>} body為本文以JSON解析之結果, 不是JSON者為null
+ */
+async function send(url, { method = 'POST', headers = {}, body, ms = 4000 } = {}) {
+    let res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(ms) })
+    let text = await res.text()
+    let r = null
+    try {
+        r = JSON.parse(text)
     }
     catch (err) {
-        body = null
+        r = null
     }
-    return { status: res.status, body, text }
+    return { status: res.status, headers: res.headers, body: r, text }
+}
+
+
+/**
+ * bearer, 由token組出標頭, 未給者無authorization
+ */
+function bearer(token) {
+    return token === undefined ? {} : { authorization: `Bearer ${encodeURIComponent(token)}` }
+}
+
+
+/**
+ * POST JSON, data.token取出放入標頭Authorization, 其餘照送
+ */
+function post(url, data, ms = 4000) {
+    let { token, ...rest } = data
+    return send(url, { headers: { 'content-type': 'application/json', ...bearer(token) }, body: JSON.stringify(rest), ms })
+}
+
+
+/**
+ * 開啟一個可只送部分本體之請求(不自動結束), 供重現本體停住與請求端中斷
+ *
+ * @returns {{ req: Object, status: Number|null, text: String, error: String|null, ended: Boolean, closed: Promise }} 各欄隨事件更新, closed於請求端之連線結束時resolve
+ */
+function openReq(url, { method = 'POST', headers = {}, chunk = '' } = {}) {
+    let st = { req: null, status: null, headers: null, text: '', error: null, ended: false }
+    st.req = http.request(url, { method, headers: { 'content-type': 'application/json', ...headers }, agent: false }, function(res) {
+        st.status = res.statusCode
+        st.headers = res.headers
+        res.on('data', (b) => {
+            st.text += b
+        })
+        res.on('end', () => {
+            st.ended = true
+        })
+        res.on('error', () => {})
+    })
+    st.closed = new Promise(function(resolve) {
+        st.req.on('close', resolve)
+    })
+    st.req.on('error', function(err) {
+        st.error = err.code
+    })
+    st.req.flushHeaders()
+    if (chunk !== '') {
+        st.req.write(chunk)
+    }
+    return st
 }
 
 
@@ -84,15 +210,16 @@ async function collectUnhandled(fn) {
 
 
 /**
- * 暫時把Hapi.server換成替身(不綁埠), 記錄每次呼叫之設定與其後route之呼叫; 用於測試WComorHapiServer之獨立啟動路徑(不使用opt.serverHapi)
+ * 暫時把Hapi.server換成替身(不綁埠), 記錄每次呼叫之設定與其後route、stop之呼叫; 用於測試WComorHapiServer之獨立啟動路徑(不使用opt.serverHapi)
  *
  * @param {Object} [opt={}] 輸入設定物件
  * @param {*} [opt.createError] 若有此自有屬性, 替身被呼叫(建立伺服器)時同步拋出該值
  * @param {*} [opt.startError] 若有此自有屬性, 替身之start()拒絕為該值
- * @returns {{ servers: Array, restore: Function }}
+ * @returns {{ servers: Array, port: Integer, restore: Function }} port為替身回報之實際埠
  */
 function fakeHapiServer(opt = {}) {
     let servers = []
+    let port = 54321
     Hapi.server = function(cfg) {
         if (Object.hasOwn(opt, 'createError')) {
             throw opt.createError
@@ -100,16 +227,22 @@ function fakeHapiServer(opt = {}) {
         let s = {
             cfg,
             routes: [],
+            stops: [],
             started: false,
-            info: { uri: 'http://fake.invalid' },
+            info: { uri: 'http://fake.invalid', port },
+            listener: new EventEmitter(),
             route(r) {
                 this.routes.push(r)
             },
+            ext() {},
             async start() {
                 if (Object.hasOwn(opt, 'startError')) {
                     throw opt.startError
                 }
                 this.started = true
+            },
+            async stop(o) {
+                this.stops.push(o)
             },
         }
         servers.push(s)
@@ -117,6 +250,7 @@ function fakeHapiServer(opt = {}) {
     }
     return {
         servers,
+        port,
         restore() {
             Hapi.server = realServer
         },
@@ -125,35 +259,19 @@ function fakeHapiServer(opt = {}) {
 
 
 /**
- * 暫時把Hapi.server換成包裝: 記錄設定, 強制改為127.0.0.1與指定之port(預設0, 由系統配發)後建立真實伺服器, 並於伺服器啟動完成時通知; 用於測試WComorHapiServer獨立啟動之端對端(不占固定埠)
+ * 暫時把Hapi.server換成包裝: 記錄設定後以原設定建立真實伺服器; 未給host者改綁127.0.0.1(不使本機之測試對外開放)
  *
- * @param {Integer} [port=0] 輸入強制綁定之port, 給被占用之port可重現啟動失敗(EADDRINUSE), 預設0
- * @returns {{ servers: Array, started: Function, restore: Function }} started(n)回傳第n個伺服器啟動完成之Promise, 其值為`${uri}/api`之前綴uri
+ * @returns {{ servers: Array<{cfg: Object, server: Object}>, stopAll: Function, restore: Function }}
  */
-function realHapiAtZero(port = 0) {
+function realHapi() {
     let servers = []
-    let waiters = []
     Hapi.server = function(cfg) {
-        let s = realServer({ ...cfg, port, host: '127.0.0.1' })
-        let i = servers.length
-        let wait = {}
-        wait.pm = new Promise(function(resolve) {
-            wait.resolve = resolve
-        })
-        waiters[i] = wait
-        let st = s.start.bind(s)
-        s.start = async function() {
-            await st()
-            wait.resolve(s.info.uri)
-        }
-        servers.push({ cfg, server: s })
-        return s
+        let server = realServer({ host: '127.0.0.1', debug: false, ...cfg })
+        servers.push({ cfg, server })
+        return server
     }
     return {
         servers,
-        started(n = 0) {
-            return waiters[n].pm
-        },
         async stopAll() {
             for (let v of servers) {
                 await v.server.stop({ timeout: 500 })
@@ -189,63 +307,41 @@ async function occupyPort() {
 
 
 /**
- * 建立收集器, 供傳入opt.funLog: 記錄每次呼叫之訊息與資訊, waitFor(n)於收到至少n則時resolve(逾時即reject, 以事件同步不以延時)
+ * 建立收集器, 供傳入opt.funLog: 記錄每次呼叫之訊息、資訊與全部引數, waitFor(n)於收到至少n則時resolve(逾時即reject, 以事件同步不以延時)
  *
- * @returns {{ msgs: Array, infos: Array, fn: Function, waitFor: Function }}
+ * @returns {{ msgs: Array, infos: Array, calls: Array<Array>, fn: Function, waitFor: Function }}
  */
 function mkSink() {
     let msgs = []
     let infos = []
-    let waiters = []
+    let calls = []
     return {
         msgs,
         infos,
-        fn(msg, info) {
-            msgs.push(msg)
-            infos.push(info)
-            for (let w of waiters.slice()) {
-                if (msgs.length >= w.n) {
-                    w.resolve()
-                }
-            }
+        calls,
+        fn(...args) {
+            msgs.push(args[0])
+            infos.push(args[1])
+            calls.push(args)
         },
         waitFor(n, ms = 4000) {
-            if (msgs.length >= n) {
-                return Promise.resolve()
-            }
-            return new Promise(function(resolve, reject) {
-                let w = { n }
-                let t = setTimeout(function() {
-                    waiters = waiters.filter((x) => x !== w)
-                    reject(new Error(`expected ${n} messages, got ${msgs.length}`))
-                }, ms)
-                t.unref()
-                w.resolve = function() {
-                    clearTimeout(t)
-                    waiters = waiters.filter((x) => x !== w)
-                    resolve()
-                }
-                waiters.push(w)
-            })
+            return until(() => msgs.length >= n, `${n} messages`, ms)
         },
     }
 }
 
 
 /**
- * 暫時把console.warn換成收集器(不輸出), 供斷言未給funLog時之警告出口; waitFor(n)同mkSink
+ * 暫時把console.warn換成收集器(不輸出), 供斷言未給funLog時之警告出口; 各欄同mkSink
  *
- * @returns {{ msgs: Array<String>, waitFor: Function, restore: Function }}
+ * @returns {{ msgs: Array, infos: Array, calls: Array<Array>, waitFor: Function, restore: Function }}
  */
 function mockWarn() {
-    let sink = mkSink()
+    let { fn, ...sink } = mkSink()
     let w = console.warn
-    console.warn = function(m) {
-        sink.fn(String(m))
-    }
+    console.warn = fn
     return {
-        msgs: sink.msgs,
-        waitFor: sink.waitFor,
+        ...sink,
         restore() {
             console.warn = w
         },
@@ -253,4 +349,4 @@ function mockWarn() {
 }
 
 
-export { startHost, post, collectUnhandled, fakeHapiServer, realHapiAtZero, occupyPort, mkSink, mockWarn, tick }
+export { DENY, tick, until, settled, startHost, boot, withBoot, send, bearer, post, openReq, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn }

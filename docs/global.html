@@ -141,13 +141,15 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立http API使用者(Node.js與Browser)端物件</p>
-<p>讀取opt時不寫回opt，只讀opt之自有屬性，每鍵只讀一次，除token外之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)。opt.token為安全相關之鍵(識別使用者)，給了而無效即拒(不取預設，不建立連線、不起重連計時器)；opt本身須為一般物件(undefined與null視為未給)，陣列、函數、類別實例等非一般物件亦拒。</p></li></ul></dd>
+<p>讀取opt時不寫回opt，只讀opt之自有屬性，每鍵只讀一次，除token與url外之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)。opt.token(識別使用者)與opt.url(連線目標)給了而無效即拒(不取預設，不建立連線、不起重連計時器)；opt本身須為一般物件(undefined與null視為未給)，陣列、函數、類別實例等非一般物件亦拒。</p>
+<p>token以標頭Authorization: Bearer &lt;encodeURIComponent(token)&gt;送出，編碼後過長(約16KB，為Node.js之標頭總量上限)者無法送出。輸入以JSON規則傳輸，故Buffer與Uint8Array可放在輸入內，File與Blob不行。</p>
+<p>使用全域之axios送出，瀏覽器內自行載入axios者須為1.5.0以上。標頭Authorization與請求本體一律以本套件所給者送出，不受全域axios之請求攔截器與axios.defaults.auth影響；攔截器所加之其他標頭照常送出，加入本體之欄位則會被捨棄；攔截器自行指定config.adapter者照用該adapter，其所收到之標頭與本體亦為本套件所給者。攔截器所見之config.data為JSON字串，不可當成物件改寫。例外：攔截器或axios.defaults.baseURL所給之網址帶使用者名稱或密碼者，axios會改送Basic認證，請勿如此設定。於全域axios設有回應攔截器者，會收到驗證不通過之HTTP 401，攔截器須把原錯誤交回(return Promise.reject(error))，否則呼叫只得'can not connection'。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorHapiClient.mjs.html">WComorHapiClient.mjs</a>, <a href="WComorHapiClient.mjs.html#line108">line 108</a>
+        <a href="WComorHapiClient.mjs.html">WComorHapiClient.mjs</a>, <a href="WComorHapiClient.mjs.html#line232">line 232</a>
     </li></ul></dd>
     
 
@@ -194,22 +196,23 @@
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>import WComorHapiClient from 'w-comor-hapi/dist/ws-client-node.umd.js'
+    <pre class="prettyprint"><code>import WComorHapiClient from 'w-comor-hapi/dist/w-comor-hapi-client.umd.js'
 
 //opt
 let opt = {
     url: 'http://localhost:8080/api',
-    token: '*',
-        error: function(err) {
-            console.log('client: error:', err)
-        },
-        reconn: function() {
-            console.log('client: reconn')
-        },
+    token: 'token-of-user',
+    error: function(err) {
+        console.log('client: error:', err)
+    },
+    reconn: function() {
+        console.log('client: reconn')
+    },
 }
 
-//WComorHapiClient
-new WComorHapiClient(opt)
+//WComorHapiClient, 保留所回傳之Promise則可呼叫client.close()關閉使用者端
+let client = new WComorHapiClient(opt)
+client
     .then(function(wo) {
         console.log('client: funcs: ', wo)
 
@@ -366,7 +369,7 @@ new WComorHapiClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入http API伺服器網址，需為非空字串，預設為'http://localhost:8080/api'</p></td>
+            <td class="description last"><p>輸入http API伺服器網址，需為非空字串，給了而無效時建構所回傳之Promise以Error('invalid opt.url: must be a non-empty string')reject，帶使用者名稱或密碼者以Error('invalid opt.url: must not contain a username or password')reject；去頭尾空白後沒有內容，或仍含空白或控制字元者(須以百分比編碼)以Error('invalid opt.url: can not create a connection')reject，不送出請求；網址無法剖析(如Node.js內之相對網址；瀏覽器內以頁面網址為基底故可用)，或協定不是http、https者，於首次連線失敗時以同一錯誤reject並停止，不呼叫opt.error亦不重試(全域axios之請求攔截器先拋錯者不判定網址，照一般之連線失敗重試)，其餘之連線失敗一律呼叫opt.error並重試，預設為'http://localhost:8080/api'</p></td>
         </tr>
 
     
@@ -429,6 +432,8 @@ new WComorHapiClient(opt)
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -442,7 +447,7 @@ new WComorHapiClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入監聽error函數</p></td>
+            <td class="description last"><p>輸入監聽error函數，於取得函數名單失敗時呼叫，每次嘗試恰一次，其後每1秒自行重試。傳入之值：驗證不通過為{ err: 'can not authenticate token' }，伺服器端opt.filterFuncs失敗為{ err: 'can not filter functions' }，其他HTTP錯誤為伺服器回覆之output(如{ err: 'server is closed' })或回覆本文，連線失敗或HTTP錯誤而沒有本文為'can not connection'，回覆之形狀不符為'no funcs'。連上後各呼叫之失敗不經此函數。其拋錯不影響重試，該錯誤於下一輪事件迴圈原樣拋出，成為未捕捉之例外：Node.js預設會結束行程，須自行攔下，或以process.on('uncaughtException')處理</p></td>
         </tr>
 
     
@@ -465,6 +470,8 @@ new WComorHapiClient(opt)
             
                 <td class="attributes">
                 
+                    &lt;optional><br>
+                
 
                 
 
@@ -478,7 +485,7 @@ new WComorHapiClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入監聽reconn函數</p></td>
+            <td class="description last"><p>輸入監聽reconn函數，於每次重試之前呼叫。其拋錯不影響該次重試，處置同opt.error</p></td>
         </tr>
 
     
@@ -518,7 +525,7 @@ new WComorHapiClient(opt)
                 </td>
             
 
-            <td class="description last"><p>輸入是否於選配之鍵給了而無效時輸出警告，須恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否於選配之鍵給了而無效，或給了未宣告之鍵時輸出警告，debug、funLog兩鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -591,7 +598,10 @@ new WComorHapiClient(opt)
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。伺服器端函數拋錯或reject，或其回傳值無法傳輸時，該呼叫以伺服器回傳之output(物件，含err，可能含name與code)reject。opt.token或opt無效時建構所回傳之Promise以Error reject(見上)</p>
+    <p>回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。名稱以路徑解讀(同lodash之路徑規則)，各層皆為一般物件(a.0之a亦同，不是陣列)，a.b與a[&quot;b&quot;]等同指一處者只提供其一。一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關；無法綁定之名稱略過，其餘照常可用：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then一段者(物件由Promise交出，有名為then之函數會被當成Promise而永不落定；then.x、a.then不受限)。
+呼叫失敗一律reject，其值有四種：字串'can not connection'(連線失敗、HTTP 2xx而本文不是JSON物件，或HTTP錯誤而沒有本文)；伺服器回傳之output物件{ err, name, code }(驗證不通過、找不到函數或該token不可用、伺服器端函數拋錯或reject、回傳值無法傳輸，以及伺服器之其他HTTP錯誤)；HTTP錯誤而本文不是本套件伺服器之格式者為該回覆本文(如反向代理之HTML字串)；帶code之Error('W_COMOR_INVALID_INPUT'為輸入無法傳輸而未送出，訊息為'can not serialize input'：無法序列化(如BigInt、循環參照)，或序列化後消失(函數、Symbol、toJSON回傳undefined者；undefined與未給者以null送出，不在此列)；'W_COMOR_CLOSED'為已close，含input之toJSON或存取器於序列化途中呼叫close者)。伺服器端函數自己回傳{ err }屬正常結果而resolve。
+函數名單以函數名稱getFuncs向伺服器端取得，回覆之output須為{ sys: 'sys', funcs: 陣列 }(自寫伺服器端者亦須如此)，陣列內不是非空字串者略過。
+所回傳之Promise另帶close函數，呼叫後停止重試、中止進行中之請求，其後不再呼叫opt.error與opt.reconn，尚未落定之建構Promise維持不落定；重複呼叫(含於回呼內與關閉途中呼叫者)回同一個Promise。then()回傳之新Promise不帶close，須保留原Promise。opt、opt.token或opt.url無效時建構所回傳之Promise以Error reject(見上)</p>
 </div>
 
 
@@ -618,7 +628,7 @@ new WComorHapiClient(opt)
 
     
 
-    <h4 class="name" id="WComorHapiServer"><span class="type-signature"></span>WComorHapiServer<span class="signature">(opt)</span><span class="type-signature"></span></h4>
+    <h4 class="name" id="WComorHapiServer"><span class="type-signature"></span>WComorHapiServer<span class="signature">(opt)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -629,15 +639,20 @@ new WComorHapiClient(opt)
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p>
-<p>讀取opt時不複製opt(外部傳入之hapi伺服器實例不能深拷貝)、不寫回opt，只讀opt之自有屬性，每鍵只讀一次，選配之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)，唯port、serverHapi、authenticate與filterFuncs給了而無效即拒(拋錯；undefined與null視為未給)，因其取預設會綁到非預期之埠或變成不驗證、不過濾；opt本身須為一般物件(undefined與null視為未給)，陣列、函式、類別實例等非一般物件亦拋錯。</p>
-<p>執行期失敗之回報：獨立啟動之伺服器其啟動失敗(埠被占用、routes內之路由設定無效等)，以及opt.onClientChange拋錯或回傳之Promise被拒絕時，皆不拋出(不成為unhandled rejection，亦不影響請求與其他連線)，改交opt.funLog(msg, { fn, reason })回報，未給函數則用console.warn；reason為'start'(啟動失敗)或'onClientChange'；msg為固定詞彙加錯誤之安全摘要，如'[w-comor-hapi WComorHapiServer] server start failed (Error EADDRINUSE)'，只含錯誤類別與代碼，不含錯誤訊息、stack與請求內容；啟動失敗後該伺服器不會服務(建構子不回傳控制把手)，須由使用端依回報處理。</p>
-<p>回應之錯誤處置：驗證不通過、找不到函數時，回傳output為{ err: 'can not authenticate token' }或{ err: 'can not find function' }(固定詞彙，不回顯token與函數名稱)；伺服器端函數拋錯或reject時，回傳output為wsemi cvErr之結果{ err, name, code }(err恆為非空字串；name、code僅於拋出值為錯誤時可能有，code僅取有限數字或非空字串；不含stack與cause；憑證會先遮蔽，如連線字串之帳密為'***'；拋出函數時err為'[Function]'；取不到文字者err為'unknown error')，並帶reject: true，使用者端據此以該output reject(請求夾帶之reject欄位一律清除，只有真正之失敗才會設定)；驗證函數或opt.filterFuncs拋錯或reject時，驗證視為不通過，過濾則同函數拋錯處置。函數之回傳值無法經JSON傳輸(函數、Symbol、toJSON回傳undefined者，或含BigInt、循環參照、toJSON拋錯者)時，回傳output為{ err: 'can not serialize output' }並帶reject: true(回傳undefined者不屬此類，回應不帶output，使用者端resolve undefined)。</p></li></ul></dd>
+<p>讀取opt時不複製opt(外部傳入之hapi伺服器實例不能深拷貝)、不寫回opt，只讀opt之自有屬性，每鍵只讀一次(給了opt.onClientChange時，另淺層複製一次opt以傳給該函數)。選配之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)；port、host、serverHapi、authenticate、filterFuncs與routes內各路由之gate給了而無效(或未寫gate)即拒，因其取預設會綁到非預期之位址，或變成不驗證、不過濾；opt本身須為一般物件(undefined與null視為未給)。無效者以固定訊息reject所回傳之Promise，不同步拋錯，此時不綁埠、不掛路由。</p>
+<p>驗證：token由標頭Authorization: Bearer &lt;encodeURIComponent(token)&gt;取得，沒有標頭或格式不符者token為空字串，無法還原者一律不通過。驗證於讀取、解壓、解析請求本體之前完成；不通過者回HTTP 401。請求本體只收application/json(沒有content-type之請求視為JSON)，並以opt.maxMessageBytes限制大小(對解壓後計算)，已通過驗證而宣告之大小超過上限者，收下並丟棄剩餘本體至多60秒再回HTTP 413。</p>
+<p>回覆：一律為JSON，鍵只有output與reject，不含請求之任何內容。函數正常完成時為{ output }(回傳undefined時不帶output)；凡函數沒有正常完成者一律帶reject: true，使用者端據此以該output reject：
+驗證不通過為HTTP 401與output為{ err: 'can not authenticate token' }；
+請求本體之後還有不合語法之內容者，回HTTP 400而服務照常；其餘為HTTP 200：找不到函數或該token不可用為{ err: 'can not find function' }，opt.filterFuncs失敗為{ err: 'can not filter functions' }，請求本文不是JSON物件為{ err: 'invalid request: must be a JSON object' }，函數之回傳值無法經JSON傳輸(經序列化後消失者：函數、Symbol、toJSON回傳undefined者；或無法序列化者：BigInt、循環參照、toJSON拋錯)為{ err: 'can not serialize output' }，函數自身拋錯或reject為wsemi cvErr之結果{ err, name, code }(err恆為非空字串；name、code僅於拋出值為錯誤時可能有；不含stack與cause；憑證會先遮蔽)；
+伺服器自己之錯誤保留HTTP狀態碼，output為{ err }之固定訊息：'bad request'、'request timeout'、'payload too large'、'unsupported media type'、'internal server error'；close()之後掛於外部伺服器之路由回HTTP 503與{ err: 'server is closed' }。
+例外：外部伺服器自己之onRequest、onPreResponse擴充拋錯或中止者，回覆為該伺服器所給之形狀。</p>
+<p>診斷：未設驗證與opt.funcs含保留名稱getFuncs之提示(於啟動時各輸出一次)、檢查函數之失敗、opt.onClientChange之失敗，以及處理請求時未料之拋錯，皆以(label, { fn, reason, errType, errCode }, err)交opt.funLog，未給函數則以console.warn輸出前兩個引數(opt.logDetail為true時第2引數改為遮蔽憑證後之錯誤)，不受opt.debug影響，不拋出亦不影響請求。label為固定詞彙，reason為'noAuthenticate'、'reservedName'、'authenticate'、'filterFuncs'、'onClientChange'或'execFunction'，errCode只在wsemi允許之代碼時才有；第1、2引數不含錯誤訊息文字，第3引數為遮蔽憑證後之錯誤，含錯誤訊息文字。opt之鍵無效之警告則以(msg, { fn, reason, key })交同一opt.funLog，兩種形狀並存。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WComorHapiServer.mjs.html">WComorHapiServer.mjs</a>, <a href="WComorHapiServer.mjs.html#line123">line 123</a>
+        <a href="WComorHapiServer.mjs.html">WComorHapiServer.mjs</a>, <a href="WComorHapiServer.mjs.html#line335">line 335</a>
     </li></ul></dd>
     
 
@@ -693,25 +708,20 @@ function random(min, max) {
 let opt = {
     port: 8080,
     apiName: 'api',
-    authenticate: function(token) {
-        //使用token驗證使用者身份
-        return new Promise(function(resolve, reject) {
-            setTimeout(function() {
-                resolve(true)
-            }, 1000)
-        })
+    authenticate: async (token) => {
+        //只有true才通過, 其他一律不通過
+        return ['token-of-user', 'token-of-admin'].includes(token)
     },
-    filterFuncs: function(token, funcs) {
-        //使用token驗證使用者身份與過濾可用funcs
-        return new Promise(function(resolve, reject) {
-            funcs = funcs.filter(function(v) {
-                return v.indexOf('Hide') &lt; 0
-            })
-            resolve(funcs)
-        })
+    filterFuncs: async (token, funcs) => {
+        //逐一列出各使用者可呼叫之函數, 未列者(含日後新增之函數)一律不開放
+        let allow = ['group.plus', 'group.div', 'add', 'minu']
+        if (token === 'token-of-admin') {
+            allow = [...allow, 'reset']
+        }
+        return funcs.filter((v) => allow.includes(v))
     },
-    onClientChange: function(conns, opt) {
-        console.log(`Server[port:${opt.port}] now conns: ${conns.length}`)
+    onClientChange: function(clients, opt) {
+        console.log(`Server[port:${opt.port}] now clients: ${clients.length}`)
     },
     funcs: {
         'group.plus': function({ p1, p2 }) {
@@ -735,7 +745,7 @@ let opt = {
                 }, random(100, 3000))
             })
         },
-        'addHide': function({ p1, p2 }) {
+        'reset': function({ p1, p2 }) {
             return new Promise(function(resolve, reject) {
                 setTimeout(function() {
                     resolve(p1 + p2)
@@ -754,6 +764,7 @@ let opt = {
         {
             method: 'GET',
             path: '/code',
+            gate: 'public', //任何人可用, 須通過驗證者改為'login'
             handler: function (req, res) {
                 //console.log(req)
                 return 'get code query: ' + JSON.stringify(req.query)
@@ -764,7 +775,14 @@ let opt = {
     ],
 }
 
-new WComorHapiServer(opt)</code></pre>
+new WComorHapiServer(opt)
+    .then(function(srv) {
+        console.log(`Server[port:${srv.port}] is ready`)
+        //srv.close()可關閉伺服器
+    })
+    .catch(function(err) {
+        console.log('server: can not start', err)
+    })</code></pre>
 
 
 
@@ -874,7 +892,7 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務將自動加入api至route，此時不另行建立伺服器，也不使用opt.routes。使用外部hapi伺服器時，需開啟跨域功能，或是使用nginx反向代理轉入api請求。給了而無route函數者拋錯，預設null</p></td>
+            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務於建構當下將api加入該伺服器之route，此時不另行建立伺服器，也不使用opt.routes(自訂路由由該伺服器自理)，opt.port與opt.host仍檢查但不使用。使用外部hapi伺服器時，需開啟跨域功能(自訂允許標頭清單者須含Authorization)，或是使用nginx反向代理轉入api請求。該伺服器以routes.ext設之全路由擴充照常生效：其onPreAuth先於本套件之驗證執行，onPreResponse於本套件轉換錯誤之後執行；以server.rules給之ext.onPreAuth、ext.onPreResponse對本套件之路由不生效，把關請改用routes.ext或server.ext。本套件之路由發生伺服器端錯誤時，該伺服器不發出request之錯誤事件，請由opt.funLog取得(reason為'execFunction')。該伺服器之routes.payload設output為'stream'或parse為false者，本服務不可用。給了而無route函數者以invalid opt.serverHapi: must be a hapi server拒絕，假值視為未給，預設null</p></td>
         </tr>
 
     
@@ -914,7 +932,47 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入http API伺服器所在port，須為1至65535之整數(整數字串亦可)，給了而無效者拋錯(不改用預設)，預設8080</p></td>
+            <td class="description last"><p>輸入http API伺服器所在port，須為0至65535之整數(整數字串亦可)，0代表由系統配發(實際埠取自回傳之port)，給了而無效者拒絕(不改用預設)，預設8080</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>host</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入http API伺服器綁定之位址，須為非空字串，給了而無效者拒絕，只供本機使用者應設'127.0.0.1'，預設null代表綁定全部介面</p></td>
         </tr>
 
     
@@ -994,7 +1052,47 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入使用者身份認證函數，供伺服器端驗證之用，函數會傳入使用者端連線之token參數，回傳為Promise(亦可直接回傳值)，resolve(true)為驗證通過，resolve(false)為驗證不通過；函數拋錯或reject視為驗證不通過；給了而非函數者拋錯invalid opt.authenticate: must be a function(不改為不驗證)，預設null代表不驗證</p></td>
+            <td class="description last"><p>輸入使用者身份認證函數，函數會傳入token，可直接回傳值或回傳Promise，結果恰為true才通過，其他任何值(含1、'true'、使用者物件)皆不通過。要表達不通過請回false；拋錯、reject、逾opt.checkTimeoutMs未完成，以及結果不是布林，亦為不通過，但代表檢查本身失敗而會留診斷紀錄。給了而非函數者以invalid opt.authenticate: must be a function拒絕，預設null代表不驗證，任何能連線者皆可使用，啟動時會輸出一次提示</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>checkTimeoutMs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>10000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入opt.authenticate與opt.filterFuncs各別之時限毫秒數，須為1至2147483647之整數(整數字串亦可)。同步函數執行中無法中斷，時限對其無效；逾時之非同步函數仍會在背景跑完，其結果捨棄。預設10000</p></td>
         </tr>
 
     
@@ -1034,7 +1132,7 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，函數會傳入token與全部函數名稱陣列之複本，回傳為函數名稱陣列(或其Promise)，回傳非陣列視為無可用函數，非函數名稱之元素會被略過。每次getFuncs與每次呼叫皆依該次之token執行，過濾結果只對該token有效；給了而非函數者拋錯invalid opt.filterFuncs: must be a function(不改為全部可用)，預設null代表全部函數皆可用</p></td>
+            <td class="description last"><p>輸入依token過濾可用函數名稱之函數，函數會傳入token與全部函數名稱陣列之複本，回傳為可用函數名稱之陣列(或其Promise)，非函數名稱之元素會被略過。每次getFuncs與每次呼叫(含不存在之函數)皆依該次之token執行，結果只對該token有效；拋錯、reject、逾opt.checkTimeoutMs未完成，或結果不是陣列者，該次請求以固定訊息拒絕並留診斷紀錄。給了而非函數者以invalid opt.filterFuncs: must be a function拒絕，預設null代表全部函數皆可用</p></td>
         </tr>
 
     
@@ -1074,7 +1172,7 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入使用者連線變更時之監聽函數，函數會傳入(clients, opt)，clients為目前連線陣列，opt為生效設定之淺層複本(含預設後之port、apiName、routes，非呼叫端原物件)，其拋錯或回傳被拒絕之Promise時不影響請求，改交funLog回報，預設null</p></td>
+            <td class="description last"><p>輸入使用者連線變更時之監聽函數，函數會傳入(clients, opt)，clients為目前處理中之連線陣列之複本，元素為{ clientId, connId, data: { headers, info } }(clientId非字串者為''，headers不含authorization，info為hapi請求資訊(remoteAddress等)之純資料複本，不含請求物件)，opt為生效設定之淺層複本(含預設後之apiName、routes，與實際監聽之port；使用外部伺服器時port為設定值)。只計入已通過驗證且本文為JSON物件之請求。其拋錯或回傳被拒絕之Promise時不影響請求，改交診斷，預設null</p></td>
         </tr>
 
     
@@ -1114,7 +1212,7 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體，非函數之成員不開放。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，函數內之this為含全部成員之物件(opt.funcs於建立時之淺層複本)，須為一般物件，預設{}</p></td>
+            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，須為一般物件，各key為函數名稱，對應value為函數本體，非函數之成員不開放，類別實例、陣列等非一般物件視為未給，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)以invalid opt.funcs: must be a readable object拒絕。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常。各函數只收到使用者端給之單一物件input，回傳值或Promise，可通過resolve與reject回傳結果，函數內之this為含全部成員之物件(opt.funcs於建立時之淺層複本)。函數不知道呼叫者是誰，input內自報之身分不可當成授權依據；opt.filterFuncs限制的是能呼叫哪些函數，不是能動哪些資料。使用者端以路徑解讀名稱(a.b與a[&quot;b&quot;]同指一處，只提供其一)，一個名稱可為另一名稱之前段(如user與user.group)，與次序無關，惟下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，以及任一段為__proto__、constructor或prototype者，使用者端不提供。名稱勿取為then(含[&quot;then&quot;]等同一路徑之寫法)：使用者端之操作物件由Promise交出，有名為then之函數會被當成Promise而永不落定，故使用者端不提供該名稱，預設{}</p></td>
         </tr>
 
     
@@ -1154,7 +1252,47 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器額外掛載routes陣列，預設[]</p></td>
+            <td class="description last"><p>輸入伺服器額外掛載routes陣列，各元素為hapi之路由設定物件，並須以gate寫明誰能使用：'public'為任何人可用，'login'為須通過與api相同之驗證(不通過者之回覆亦相同)。缺少gate或為其他值者不能啟動，錯誤訊息一次列出全部不合之路由。gate為'login'者其options須為一般物件，不可帶ext.onPreAuth，亦不可用舊鍵config。沒有[須某權限]之類別，須某權限者由該路由之處理函數自行判斷。處理函數交出之串流開啟或關閉失敗時，服務照常，預設[]</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>maxMessageBytes</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>104857600</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入單次請求本體之位元組上限，對解壓後計算，須為1至2147483647之整數(整數字串亦可)，超過者回HTTP 413，預設104857600(100MB)</p></td>
         </tr>
 
     
@@ -1194,7 +1332,47 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入是否於選配之鍵給了而無效時輸出警告，須恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否於選配之鍵給了而無效，或給了未宣告之鍵時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，須恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入未給opt.funLog時，console之診斷是否改輸出遮蔽憑證後之錯誤(含錯誤訊息文字)，須恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -1234,7 +1412,7 @@ new WComorHapiServer(opt)</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入警告與執行期失敗之輸出函數，格式為(msg, { fn, reason, key })=&gt;{}(執行期失敗之回報無key，見上)，其拋錯與回傳之rejection皆忽略，未給則用console.warn。選配之鍵無效之警告須opt.debug為true才輸出，執行期失敗之回報不受opt.debug影響，預設null</p></td>
+            <td class="description last"><p>輸入警告與診斷之輸出函數，引數之兩種形狀見上，其拋錯與回傳之rejection皆忽略，未給則用console.warn，預設null</p></td>
         </tr>
 
     
@@ -1263,6 +1441,29 @@ new WComorHapiServer(opt)</code></pre>
 
 
 
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>回傳Promise，於開始監聽後resolve為伺服器控制物件{ port, close }，port為實際監聽之埠，使用外部伺服器時為null。close為函數，回傳Promise，重複呼叫(含關閉途中於opt.onClientChange內呼叫者)回同一個Promise，關閉動作恰一次：自建之伺服器停止監聽，執行中之呼叫至多等5秒；外部伺服器不停止，只使本服務之路由其後一律回HTTP 503，關閉前已開始之呼叫照常完成。opt無效，或啟動失敗(埠被占用、host無法解析、路由被hapi拒收等，為原錯誤並保留code)時reject，故須await或以.catch處理，否則會成為未處理之rejection而使行程結束</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">Promise</span>
+
+
+
+    </dd>
+</dl>
+
+    
 
 
 
@@ -1286,7 +1487,7 @@ new WComorHapiServer(opt)</code></pre>
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:15:58 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 16:04:34 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

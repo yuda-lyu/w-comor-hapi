@@ -4,11 +4,13 @@ import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiServer from '../src/WComorHapiServer.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { startHost, post, collectUnhandled, fakeHapiServer, realHapiAtZero, occupyPort, mkSink, mockWarn, tick } from './tools/hapiHelper.mjs'
+import { startHost, withBoot, settled, post, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn } from './tools/hapiHelper.mjs'
+import { useNetGuard } from './tools/netGuard.mjs'
 
 
 //本檔皆為真實HTTP請求(127.0.0.1, port 0由系統配發)或Hapi.server替身(不綁埠), 不外連, 不占固定埠
-//mode: 'external'為opt.serverHapi傳入外部hapi伺服器, 'standalone'為套件自建hapi伺服器(以包裝使其綁127.0.0.1之port 0)
+//mode: 'external'為opt.serverHapi傳入外部hapi伺服器, 'standalone'為套件自建hapi伺服器(port 0, 127.0.0.1)
+useNetGuard()
 
 
 //mkFuncs
@@ -26,32 +28,6 @@ function mkFuncs(calls) {
             calls.push('group.plus')
             return p1 * p2
         },
-    }
-}
-
-
-//boot, 依mode啟動伺服器, 回傳 { url, stop }
-async function boot(mode, opt) {
-    let apiName = typeof opt.apiName === 'string' && opt.apiName !== '' ? opt.apiName : 'api'
-    if (mode === 'external') {
-        let h = await startHost(function(server) {
-            new WComorHapiServer({ ...opt, serverHapi: server })
-        })
-        return { url: h.url, stop: h.stop }
-    }
-    let rh = realHapiAtZero()
-    try {
-        new WComorHapiServer({ port: 8099, ...opt }) //port 8099經包裝改為0, 不會綁定
-        let uri = await rh.started(0)
-        return {
-            url: `${uri}/${apiName}`,
-            async stop() {
-                await rh.stopAll()
-            },
-        }
-    }
-    finally {
-        rh.restore()
     }
 }
 
@@ -128,16 +104,21 @@ let SENDABLE = [
 ]
 
 
-//withBoot, 啟動後執行fn, 結束一定停止
-async function withBoot(mode, opt, fn) {
-    let h = await boot(mode, opt)
-    try {
-        return await fn(h.url)
-    }
-    finally {
-        await h.stop()
-    }
+//rejects, 建構須以固定訊息reject, 且不同步拋錯
+async function rejects(opt, message) {
+    let pm = null
+    assert.doesNotThrow(function() {
+        pm = new WComorHapiServer(opt)
+    })
+    let r = await settled(pm)
+    assert.equal(r.ok, false, message)
+    assert.ok(r.e instanceof Error, message)
+    assert.equal(r.e.message, message)
 }
+
+
+//HINT, 未設opt.authenticate時啟動之提示
+let HINT = '[w-comor-hapi WComorHapiServer] no verification is set, anyone who can connect can use this service; set opt.authenticate to require it'
 
 
 for (let mode of ['external', 'standalone']) {
@@ -152,9 +133,7 @@ for (let mode of ['external', 'standalone']) {
                     let r = await call(u, 'getFuncs')
                     assert.equal(r.status, 200)
                     assert.deepEqual(r.body.output, { sys: 'sys', funcs: ['add', 'minu', 'group.plus'] })
-                    assert.equal(r.body.func, 'getFuncs')
-                    assert.equal(r.body.token, 'tk') //回應含token與func欄位(傳輸格式不變)
-                    assert.ok(!('input' in r.body)) //回應不含原input
+                    assert.deepEqual(Object.keys(r.body), ['output']) //回應不含請求之任何欄位
                     let r1 = await call(u, 'add', { p1: 1, p2: 2 })
                     assert.equal(r1.status, 200)
                     assert.equal(r1.body.output, 3)
@@ -232,11 +211,15 @@ for (let mode of ['external', 'standalone']) {
                         }
                     },
                 }
-                await withBoot(mode, opt, async function(u) {
+                let port = 8080 //external未給取預設8080
+                await withBoot(mode, opt, async function(u, h) {
+                    if (mode === 'standalone') {
+                        port = h.srv.port //自建者為實際監聽之埠, 不是所給之0
+                        assert.ok(port > 0)
+                    }
                     await post(u, { clientId: 'client-xyz', token: 'tk', func: 'add', input: { p1: 1, p2: 1 } })
                     await Promise.race([pm, new Promise((resolve, reject) => setTimeout(() => reject(new Error('onClientChange end event not fired')), 4000).unref())])
                 })
-                let port = mode === 'standalone' ? 8099 : 8080 //standalone為所給之port, external未給取預設8080
                 assert.deepEqual(events, [
                     { n: 1, clientId: 'client-xyz', connId: 'string', hasData: 'object', apiName: 'api', port, routes: [], name: 'my-server' },
                     { n: 0, clientId: '', connId: '', hasData: '', apiName: 'api', port, routes: [], name: 'my-server' },
@@ -248,8 +231,9 @@ for (let mode of ['external', 'standalone']) {
         describe('onClientChange failures are reported and never break a request', function() {
 
             let secret = 'SECRET-listener-text'
-            let tag = '[w-comor-hapi WComorHapiServer]'
-            let info = { fn: 'w-comor-hapi WComorHapiServer', reason: 'onClientChange' }
+            let label = '[w-comor-hapi WComorHapiServer] onClientChange failed'
+            let fn = 'w-comor-hapi WComorHapiServer'
+            let info = (errType) => ({ fn, reason: 'onClientChange', errType })
 
             it('a listener that throws at request start and end: the call succeeds, each failure is reported once, no unhandled rejection', async function() {
                 let sink = mkSink()
@@ -267,18 +251,23 @@ for (let mode of ['external', 'standalone']) {
                         let r1 = await call(u, 'add', { p1: 1, p2: 2 })
                         assert.equal(r1.status, 200)
                         assert.equal(r1.body.output, 3)
-                        await sink.waitFor(2)
+                        await sink.waitFor(3)
                         let r2 = await call(u, 'minu', { p1: 5, p2: 2 })
                         assert.equal(r2.status, 200)
                         assert.equal(r2.body.output, 3)
-                        await sink.waitFor(4)
+                        await sink.waitFor(5)
                     })
                 })
                 assert.deepEqual(unhandled, [])
                 assert.deepEqual(sizes, [1, 0, 1, 0]) //失敗不使連線登記殘留: 第二個請求開始時只有自己, 且監聽函數每次仍被呼叫
-                assert.deepEqual(sink.msgs, Array(4).fill(`${tag} onClientChange failed (TypeError)`))
-                assert.deepEqual(sink.infos, Array(4).fill(info))
-                assert.ok(!sink.msgs.join('\n').includes(secret), 'the report must not carry the error message')
+                assert.deepEqual(sink.msgs, [HINT, ...Array(4).fill(label)])
+                assert.deepEqual(sink.infos, [{ fn, reason: 'noAuthenticate' }, ...Array(4).fill(info('TypeError'))])
+                for (let c of sink.calls.slice(1)) { //錯誤訊息文字只在第3引數
+                    assert.equal(c.length, 3)
+                    assert.ok(c[2] instanceof TypeError)
+                    assert.equal(c[2].message, secret)
+                    assert.ok(!JSON.stringify(c.slice(0, 2)).includes(secret))
+                }
             })
 
             it('a listener that returns a rejected promise is reported once per failure, no unhandled rejection', async function() {
@@ -295,13 +284,13 @@ for (let mode of ['external', 'standalone']) {
                         let r = await call(u, 'add', { p1: 1, p2: 2 })
                         assert.equal(r.status, 200)
                         assert.equal(r.body.output, 3)
-                        await sink.waitFor(2)
+                        await sink.waitFor(3)
                     })
                 })
                 assert.deepEqual(unhandled, [])
-                assert.deepEqual(sink.msgs, Array(2).fill(`${tag} onClientChange failed (RangeError)`))
-                assert.deepEqual(sink.infos, Array(2).fill(info))
-                assert.ok(!sink.msgs.join('\n').includes(secret), 'the report must not carry the error message')
+                assert.deepEqual(sink.msgs, [HINT, label, label])
+                assert.deepEqual(sink.infos.slice(1), Array(2).fill(info('RangeError')))
+                assert.deepEqual(sink.calls.slice(1).map((c) => c[2].message), [secret, secret])
             })
 
             it('a listener that does not fail reports nothing, whatever it returns', async function() {
@@ -332,7 +321,7 @@ for (let mode of ['external', 'standalone']) {
                     })
                     assert.deepEqual(unhandled, [])
                     assert.equal(n, 2)
-                    assert.deepEqual(sink.msgs, [])
+                    assert.deepEqual(sink.msgs, [HINT])
                 }
             })
 
@@ -350,13 +339,17 @@ for (let mode of ['external', 'standalone']) {
                         await withBoot(mode, opt, async function(u) {
                             let r = await call(u, 'add', { p1: 1, p2: 2 })
                             assert.equal(r.body.output, 3)
-                            await w.waitFor(2)
+                            await w.waitFor(3)
                         })
                     }
                     finally {
                         w.restore()
                     }
-                    assert.deepEqual(w.msgs, Array(2).fill(`${tag} onClientChange failed (TypeError)`), `funLog ${String(funLog)}`)
+                    assert.deepEqual(w.calls, [ //恰兩個引數, 不含錯誤訊息文字
+                        [HINT, { fn, reason: 'noAuthenticate' }],
+                        [label, info('TypeError')],
+                        [label, info('TypeError')],
+                    ], `funLog ${String(funLog)}`)
                 }
             })
 
@@ -381,11 +374,11 @@ for (let mode of ['external', 'standalone']) {
                             let r = await call(u, 'add', { p1: 1, p2: 2 })
                             assert.equal(r.status, 200)
                             assert.equal(r.body.output, 3)
-                            await sink.waitFor(2)
+                            await sink.waitFor(3)
                         })
                     })
                     assert.deepEqual(unhandled, [])
-                    assert.equal(sink.msgs.length, 2)
+                    assert.equal(sink.msgs.length, 3)
                 }
             })
 
@@ -420,9 +413,9 @@ for (let mode of ['external', 'standalone']) {
                 await withBoot(mode, opt, async function(u) {
                     let token = 'SECRET-TOKEN-123'
                     let r = await call(u, 'add', { p1: 1, p2: 2 }, token)
-                    assert.equal(r.status, 200)
+                    assert.equal(r.status, 401)
                     assert.deepEqual(r.body.output, { err: 'can not authenticate token' }) //固定詞彙, 不回顯token
-                    assert.ok(!('reject' in r.body))
+                    assert.equal(r.body.reject, true)
                     let g = await call(u, 'getFuncs', undefined, token)
                     assert.deepEqual(g.body.output, { err: 'can not authenticate token' })
                     assert.deepEqual(calls, [])
@@ -445,8 +438,8 @@ for (let mode of ['external', 'standalone']) {
                     })
                     assert.deepEqual(unhandled, [])
                     for (let r of result) {
-                        assert.equal(r.status, 200)
-                        assert.deepEqual(r.body.output, { err: 'can not authenticate token' }) //不含token與驗證端之訊息
+                        assert.equal(r.status, 401)
+                        assert.deepEqual(r.body, { output: { err: 'can not authenticate token' }, reject: true }) //不含token與驗證端之訊息
                     }
                     assert.deepEqual(calls, [])
                 })
@@ -467,27 +460,27 @@ for (let mode of ['external', 'standalone']) {
                             return call(u, 'add', { p1: 1, p2: 2 })
                         })
                         assert.deepEqual(unhandled, [])
-                        assert.equal(result.status, 200)
-                        assert.deepEqual(result.body.output, { err: 'can not authenticate token' })
+                        assert.equal(result.status, 401)
+                        assert.deepEqual(result.body, { output: { err: 'can not authenticate token' }, reject: true })
                         assert.deepEqual(calls, [])
                     })
                 }
             })
 
-            it('authenticate returning a non-Promise is accepted by truthiness', async function() {
-                for (let [v, ok] of [[true, true], [1, true], ['y', true], [false, false], [undefined, false], [null, false], [0, false], ['', false]]) {
+            it('authenticate returning a non-Promise passes only when it is exactly true', async function() {
+                for (let [v, ok] of [[true, true], [1, false], ['y', false], [false, false], [undefined, false], [null, false], [0, false], ['', false]]) {
                     let calls = []
                     let authenticate = function() {
                         return v
                     }
                     await withBoot(mode, { funcs: mkFuncs(calls), authenticate }, async function(u) {
                         let r = await call(u, 'add', { p1: 1, p2: 2 })
-                        assert.equal(r.status, 200, `return ${String(v)}`)
+                        assert.equal(r.status, ok ? 200 : 401, `return ${String(v)}`)
                         if (ok) {
                             assert.equal(r.body.output, 3, `return ${String(v)}`)
                         }
                         else {
-                            assert.deepEqual(r.body.output, { err: 'can not authenticate token' }, `return ${String(v)}`)
+                            assert.deepEqual(r.body, { output: { err: 'can not authenticate token' }, reject: true }, `return ${String(v)}`)
                             assert.deepEqual(calls, [])
                         }
                     })
@@ -534,7 +527,7 @@ for (let mode of ['external', 'standalone']) {
                         })
                         assert.deepEqual(unhandled, [])
                         assert.equal(result.status, 200)
-                        assert.deepEqual(result.body.output, { err: 'can not find function' })
+                        assert.deepEqual(result.body, { output: { err: 'can not find function' }, reject: true })
                         assert.deepEqual(calls, [])
                     })
                 })
@@ -545,7 +538,7 @@ for (let mode of ['external', 'standalone']) {
                 await withBoot(mode, { funcs: mkFuncs(calls) }, async function(u) {
                     let r = await post(u, { clientId: 'c1', token: 'tk', input: { p1: 1, p2: 2 } })
                     assert.equal(r.status, 200)
-                    assert.deepEqual(r.body.output, { err: 'can not find function' })
+                    assert.deepEqual(r.body, { output: { err: 'can not find function' }, reject: true })
                     assert.deepEqual(calls, [])
                 })
             })
@@ -554,7 +547,8 @@ for (let mode of ['external', 'standalone']) {
                 await withBoot(mode, { funcs: mkFuncs([]) }, async function(u) {
                     let r = await call(u, 'SECRET-FUNC-XYZ', { p1: 1 }, 'SECRET-TOKEN-123')
                     assert.equal(r.body.output.err, 'can not find function')
-                    assert.ok(!r.body.output.err.includes('SECRET'))
+                    assert.equal(r.body.reject, true)
+                    assert.ok(!r.text.includes('SECRET'))
                 })
             })
 
@@ -684,7 +678,7 @@ for (let mode of ['external', 'standalone']) {
                 })
             }
 
-            it('a reject flag carried by the request is dropped: only a real function failure sets it', async function() {
+            it('a reject flag carried by the request is dropped: only a call that did not complete sets it', async function() {
                 let funcs = { ...mkFuncs([]), bad: () => Promise.reject(new Error('e')) }
                 await withBoot(mode, { funcs, authenticate: async (t) => t === 'ok' }, async function(u) {
                     let send = (token, func) => post(u, { clientId: 'c1', token, func, input: { p1: 1, p2: 2 }, reject: true })
@@ -695,10 +689,10 @@ for (let mode of ['external', 'standalone']) {
                     assert.ok(!('reject' in g.body), 'getFuncs')
                     let n = await send('ok', 'zzz')
                     assert.deepEqual(n.body.output, { err: 'can not find function' })
-                    assert.ok(!('reject' in n.body), 'not found')
+                    assert.equal(n.body.reject, true, 'not found')
                     let d = await send('no', 'add')
                     assert.deepEqual(d.body.output, { err: 'can not authenticate token' })
-                    assert.ok(!('reject' in d.body), 'denied')
+                    assert.equal(d.body.reject, true, 'denied')
                     let b = await send('ok', 'bad')
                     assert.equal(b.body.reject, true)
                     assert.deepEqual(b.body.output, { err: 'e', name: 'Error' })
@@ -718,8 +712,8 @@ for (let mode of ['external', 'standalone']) {
                         })
                         assert.deepEqual(unhandled, [])
                         assert.equal(result.status, 200)
-                        //回覆之形狀與其他回覆同: 回顯請求欄位(除input), 加output與reject
-                        assert.deepEqual(result.body, { clientId: 'c1', token: 'tk', func: 'out', output: { err: MSG_SERIALIZE }, reject: true })
+                        //回覆之形狀與其他回覆同: 只有output與reject
+                        assert.deepEqual(result.body, { output: { err: MSG_SERIALIZE }, reject: true })
                         assertCleanReply(result.text)
                         let r = await call(u, 'add', { p1: 1, p2: 2 })
                         assert.equal(r.body.output, 3)
@@ -752,7 +746,7 @@ for (let mode of ['external', 'standalone']) {
                         assert.equal(r.status, 200)
                         assert.ok(!('reject' in r.body))
                         if (expected === NO_OUTPUT) {
-                            assert.deepEqual(r.body, { clientId: 'c1', token: 'tk', func: 'out' }) //無output鍵
+                            assert.deepEqual(r.body, {}) //無output鍵
                         }
                         else {
                             assert.deepEqual(r.body.output, expected)
@@ -796,14 +790,14 @@ for (let mode of ['external', 'standalone']) {
                 let calls = []
                 await withBoot(mode, mkOpt(calls), async function(u) {
                     let a = await call(u, 'minu', { p1: 5, p2: 2 }, 'A')
-                    assert.deepEqual(a.body.output, { err: 'can not find function' })
+                    assert.deepEqual(a.body, { output: { err: 'can not find function' }, reject: true })
                     assert.deepEqual(calls, [])
                     let a2 = await call(u, 'add', { p1: 5, p2: 2 }, 'A')
                     assert.equal(a2.body.output, 7)
                     let b = await call(u, 'minu', { p1: 5, p2: 2 }, 'B')
                     assert.equal(b.body.output, 3)
                     let bg = await call(u, 'group.plus', { p1: 5, p2: 2 }, 'B')
-                    assert.deepEqual(bg.body.output, { err: 'can not find function' })
+                    assert.deepEqual(bg.body, { output: { err: 'can not find function' }, reject: true })
                     assert.deepEqual(calls, ['add', 'minu'])
                 })
             })
@@ -846,7 +840,7 @@ for (let mode of ['external', 'standalone']) {
                 })
             })
 
-            it('filterFuncs that rejects or throws answers {err} with reject flag; no call, no unhandled rejection', async function() {
+            it('filterFuncs that rejects or throws answers a fixed message with reject flag; no call, no unhandled rejection', async function() {
                 for (let filterFuncs of [
                     () => Promise.reject(new Error('filter down')),
                     () => {
@@ -861,22 +855,22 @@ for (let mode of ['external', 'standalone']) {
                         assert.deepEqual(unhandled, [])
                         for (let r of result) {
                             assert.equal(r.status, 200)
-                            assert.deepEqual(r.body.output, { err: 'filter down', name: 'Error' })
-                            assert.equal(r.body.reject, true)
+                            assert.deepEqual(r.body, { output: { err: 'can not filter functions' }, reject: true })
                         }
                         assert.deepEqual(calls, [])
                     })
                 }
             })
 
-            it('a non-array result is treated as no function at all', async function() {
+            it('a non-array result is a failure of the filter: every request gets the fixed message', async function() {
                 for (let v of [undefined, null, 'add', { 0: 'add', length: 1 }, 5, true]) {
                     let calls = []
                     await withBoot(mode, { funcs: mkFuncs(calls), filterFuncs: async () => v }, async function(u) {
+                        let want = { output: { err: 'can not filter functions' }, reject: true }
                         let g = await call(u, 'getFuncs')
-                        assert.deepEqual(g.body.output, { sys: 'sys', funcs: [] }, `result ${JSON.stringify(v)}`)
+                        assert.deepEqual(g.body, want, `result ${JSON.stringify(v)}`)
                         let r = await call(u, 'add', { p1: 1, p2: 2 })
-                        assert.deepEqual(r.body.output, { err: 'can not find function' }, `result ${JSON.stringify(v)}`)
+                        assert.deepEqual(r.body, want, `result ${JSON.stringify(v)}`)
                         assert.deepEqual(calls, [])
                     })
                 }
@@ -889,9 +883,9 @@ for (let mode of ['external', 'standalone']) {
                     let g = await call(u, 'getFuncs')
                     assert.deepEqual(g.body.output.funcs, ['add'])
                     let r = await call(u, 'ghost', {})
-                    assert.deepEqual(r.body.output, { err: 'can not find function' })
+                    assert.deepEqual(r.body, { output: { err: 'can not find function' }, reject: true })
                     let r2 = await call(u, 'constructor', {})
-                    assert.deepEqual(r2.body.output, { err: 'can not find function' })
+                    assert.deepEqual(r2.body, { output: { err: 'can not find function' }, reject: true })
                     let r3 = await call(u, 'add', { p1: 1, p2: 1 })
                     assert.equal(r3.body.output, 2)
                     assert.deepEqual(calls, ['add'])
@@ -905,7 +899,7 @@ for (let mode of ['external', 'standalone']) {
                     let g = await call(u, 'getFuncs')
                     assert.deepEqual(g.body.output.funcs, ['group.plus', 'add'])
                     let r = await call(u, 'minu', { p1: 3, p2: 1 })
-                    assert.deepEqual(r.body.output, { err: 'can not find function' })
+                    assert.deepEqual(r.body, { output: { err: 'can not find function' }, reject: true })
                     assert.deepEqual(calls, [])
                 })
             })
@@ -920,7 +914,7 @@ for (let mode of ['external', 'standalone']) {
                         let g = await call(u, 'getFuncs')
                         assert.deepEqual(g.body.output, { sys: 'sys', funcs: [] })
                         let r = await call(u, '0', {})
-                        assert.deepEqual(r.body.output, { err: 'can not find function' })
+                        assert.deepEqual(r.body, { output: { err: 'can not find function' }, reject: true })
                     })
                 }
             })
@@ -933,7 +927,7 @@ for (let mode of ['external', 'standalone']) {
                     for (let k of ['n', 's', 'o', 'nul', 'und']) {
                         let r = await call(u, k, {})
                         assert.equal(r.status, 200, k)
-                        assert.deepEqual(r.body.output, { err: 'can not find function' }, k)
+                        assert.deepEqual(r.body, { output: { err: 'can not find function' }, reject: true }, k)
                     }
                 })
             })
@@ -948,7 +942,7 @@ for (let mode of ['external', 'standalone']) {
                     let r = await call(u, 'add', { p1: 1, p2: 2 })
                     assert.equal(r.body.output, 3)
                     let l = await call(u, 'late')
-                    assert.deepEqual(l.body.output, { err: 'can not find function' })
+                    assert.deepEqual(l.body, { output: { err: 'can not find function' }, reject: true })
                 })
             })
 
@@ -1105,33 +1099,35 @@ describe('WComorHapiServer(external server only)', function() {
         }
     })
 
-    it('an invalid port is rejected also when serverHapi is given, and nothing is mounted on that server', function() {
-        for (let v of ['abc', 0, 70000, '', false, Infinity, 1.5]) {
+    it('an invalid port or host is rejected also when serverHapi is given, and nothing is mounted on that server', async function() {
+        let cases = [
+            ...['abc', -1, 70000, '', false, Infinity, 1.5].map((v) => [{ port: v }, 'invalid opt.port: must be an integer from 0 to 65535']),
+            ...['', 0, {}].map((v) => [{ host: v }, 'invalid opt.host: must be a non-empty string']),
+        ]
+        for (let [part, message] of cases) {
             let mounted = []
-            let server = { route: (r) => mounted.push(r) }
-            assert.throws(function() {
-                new WComorHapiServer({ serverHapi: server, port: v, funcs: mkFuncs([]) })
-            }, { message: 'invalid opt.port: must be an integer from 1 to 65535' }, `port ${String(v)}`)
-            assert.equal(mounted.length, 0, `port ${String(v)}`)
+            let server = { route: (r) => mounted.push(r), ext: () => {} }
+            await rejects({ serverHapi: server, funcs: mkFuncs([]), ...part }, message)
+            assert.equal(mounted.length, 0, JSON.stringify(part))
         }
-        let ok = []
-        new WComorHapiServer({ serverHapi: { route: (r) => ok.push(r) }, port: 8080, funcs: mkFuncs([]) }) //有效之port仍可
-        assert.equal(ok.length, 1)
+        for (let port of [8080, 0]) { //有效之port仍可, 含0
+            let ok = []
+            new WComorHapiServer({ serverHapi: { route: (r) => ok.push(r), ext: () => {} }, port, host: '127.0.0.1', funcs: mkFuncs([]) })
+            assert.equal(ok.length, 1)
+        }
     })
 
-    it('authenticate or filterFuncs given but not a function is rejected also when serverHapi is given, and nothing is mounted on that server', function() {
+    it('authenticate or filterFuncs given but not a function is rejected also when serverHapi is given, and nothing is mounted on that server', async function() {
         for (let key of ['authenticate', 'filterFuncs']) {
             for (let v of ['yes', true, 0, {}, []]) {
                 let mounted = []
-                let server = { route: (r) => mounted.push(r) }
-                assert.throws(function() {
-                    new WComorHapiServer({ serverHapi: server, funcs: mkFuncs([]), [key]: v })
-                }, { message: `invalid opt.${key}: must be a function` }, `${key} ${String(v)}`)
+                let server = { route: (r) => mounted.push(r), ext: () => {} }
+                await rejects({ serverHapi: server, funcs: mkFuncs([]), [key]: v }, `invalid opt.${key}: must be a function`)
                 assert.equal(mounted.length, 0, `${key} ${String(v)}`)
             }
         }
         let ok = []
-        new WComorHapiServer({ serverHapi: { route: (r) => ok.push(r) }, authenticate: async () => true, filterFuncs: async (t, fs) => fs, funcs: mkFuncs([]) }) //函數仍可
+        new WComorHapiServer({ serverHapi: { route: (r) => ok.push(r), ext: () => {} }, authenticate: async () => true, filterFuncs: async (t, fs) => fs, funcs: mkFuncs([]) }) //函數仍可
         assert.equal(ok.length, 1)
     })
 
@@ -1155,13 +1151,16 @@ describe('WComorHapiServer(external server only)', function() {
         }
     })
 
-    it('a truthy serverHapi that is not a hapi server is rejected, and no server is started', function() {
+    it('a truthy serverHapi that is not a hapi server is rejected, and no server is started', async function() {
         let fk = fakeHapiServer()
         try {
-            for (let v of ['x', 5, true, {}, { route: 1 }, [], new Map()]) {
-                assert.throws(function() {
-                    new WComorHapiServer({ serverHapi: v })
-                }, { message: 'invalid opt.serverHapi: must be a hapi server object' }, `serverHapi ${String(v)}`)
+            let thrower = {
+                get route() {
+                    throw new Error('SECRET-getter-text')
+                },
+            }
+            for (let v of ['x', 5, true, {}, { route: 1 }, { route: () => {} }, { ext: () => {} }, [], new Map(), thrower]) {
+                await rejects({ serverHapi: v }, 'invalid opt.serverHapi: must be a hapi server')
             }
             assert.equal(fk.servers.length, 0)
         }
@@ -1198,21 +1197,37 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
 
     let badPorts = [
         ['abc', 'abc'], ['Infinity', Infinity], ['-Infinity', -Infinity], ['NaN', NaN], ['70000', 70000], ['65536', 65536],
-        ['0', 0], ['-1', -1], ['1.5', 1.5], ['empty string', ''], ['blank string', ' '], ['false', false], ['true', true],
+        ['-1', -1], ['1.5', 1.5], ['empty string', ''], ['blank string', ' '], ['false', false], ['true', true],
         ['object', {}], ['array', [8080]], ['bigint', 8080n], ['hex string', '0x50'], ['string with suffix', '80abc'],
         ['function', () => 8080], ['symbol', Symbol('p')], ['string 8080.5', '8080.5'],
     ]
     for (let [title, port] of badPorts) {
-        it(`port ${title} is rejected (not replaced by the default) and no server is started`, function() {
-            assert.throws(function() {
-                new WComorHapiServer({ port })
-            }, { message: 'invalid opt.port: must be an integer from 1 to 65535' })
+        it(`port ${title} is rejected (not replaced by the default) and no server is started`, async function() {
+            await rejects({ port }, 'invalid opt.port: must be an integer from 0 to 65535')
             assert.equal(fk.servers.length, 0)
         })
     }
 
+    for (let [title, host] of [['empty string', ''], ['0', 0], ['object', {}], ['true', true], ['array', ['127.0.0.1']]]) {
+        it(`host ${title} is rejected (not replaced by the default) and no server is started`, async function() {
+            await rejects({ host }, 'invalid opt.host: must be a non-empty string')
+            assert.equal(fk.servers.length, 0)
+        })
+    }
+
+    it('a given host is passed to hapi; not given (missing, undefined, null) leaves the key out', function() {
+        new WComorHapiServer({ host: '127.0.0.1' })
+        for (let opt of [{}, { host: undefined }, { host: null }]) {
+            new WComorHapiServer(opt)
+        }
+        assert.deepEqual(fk.servers.map((s) => s.cfg), [
+            { port: 8080, host: '127.0.0.1', routes: { cors: true } },
+            ...Array(3).fill({ port: 8080, routes: { cors: true } }),
+        ])
+    })
+
     it('a valid port is used as an integer', function() {
-        let want = [[1, 1], [65535, 65535], [8081, 8081], ['8082', 8082], [' 8083 ', 8083], ['8084.0', 8084]]
+        let want = [[0, 0], ['0', 0], [1, 1], [65535, 65535], [8081, 8081], ['8082', 8082], [' 8083 ', 8083], ['8084.0', 8084]]
         for (let [v] of want) {
             new WComorHapiServer({ port: v })
         }
@@ -1241,16 +1256,14 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
         assert.deepEqual(fk.servers.map((s) => s.cfg.port), [8080, 8080, 8080])
     })
 
-    it('opt that is not a plain object is rejected', function() {
+    it('opt that is not a plain object is rejected', async function() {
         class Cfg {
             constructor() {
                 this.port = 8081
             }
         }
         for (let v of [[], () => {}, new Cfg(), 5, 'abc', true, new Map()]) {
-            assert.throws(function() {
-                new WComorHapiServer(v)
-            }, { message: 'invalid opt: must be a readable object' })
+            await rejects(v, 'invalid opt: must be a readable object')
         }
         assert.equal(fk.servers.length, 0)
     })
@@ -1262,16 +1275,20 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
         assert.equal(fk.servers[0].cfg.port, 8080)
     })
 
-    it('default apiName is api; routes: api route first, then each given route in order', function() {
-        let r1 = { method: 'GET', path: '/code', handler: () => 'x' }
-        let r2 = { method: 'GET', path: '/code2', handler: () => 'y' }
+    it('default apiName is api; routes: api route first, then each given route in order', async function() {
+        let r1 = Object.freeze({ method: 'GET', path: '/code', gate: 'public', handler: () => 'x' })
+        let r2 = Object.freeze({ method: 'GET', path: '/code2', gate: 'public', handler: () => 'y' })
         new WComorHapiServer({ port: 8081, routes: [r1, r2] })
         let s = fk.servers[0]
         assert.equal(s.routes.length, 3)
         assert.equal(s.routes[0].path, '/api')
         assert.equal(s.routes[0].method, 'POST')
-        assert.equal(s.routes[1], r1)
-        assert.equal(s.routes[2], r2)
+        for (let [i, path, want] of [[1, '/code', 'x'], [2, '/code2', 'y']]) { //交給hapi者為剝除gate之複本, 其處理函數之結果同所給者, 呼叫端之物件不變
+            let { handler, ...rest } = s.routes[i]
+            assert.deepEqual(rest, { method: 'GET', path })
+            assert.equal(await handler(), want)
+        }
+        assert.deepEqual([r1.gate, r1.handler(), r2.gate, r2.handler()], ['public', 'x', 'public', 'y'])
     })
 
     it('apiName gives the route path; an invalid apiName takes the default api', function() {
@@ -1298,12 +1315,15 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
     it('opt.debug=true reports each invalid optional key (type and default) through opt.funLog without throwing', function() {
         getOptReader.resetWarned() //同一tag與key每行程只警告一次, 先重設
         let msgs = []
-        new WComorHapiServer({ debug: true, funLog: (m) => msgs.push(m), apiName: 123, routes: 'x', onClientChange: 5, funcs: 'x' })
+        new WComorHapiServer({ debug: true, funLog: (m) => msgs.push(m), apiName: 123, routes: 'x', maxMessageBytes: 'x', checkTimeoutMs: 'x', onClientChange: 5, funcs: 'x' })
         assert.deepEqual(msgs, [
             '[w-comor-hapi WComorHapiServer] invalid opt.apiName: must be a non-empty string, using default \'api\'',
             '[w-comor-hapi WComorHapiServer] invalid opt.routes: must be an array, using default []',
+            '[w-comor-hapi WComorHapiServer] invalid opt.maxMessageBytes: must be an integer from 1 to 2147483647, using default 104857600',
+            '[w-comor-hapi WComorHapiServer] invalid opt.checkTimeoutMs: must be an integer from 1 to 2147483647, using default 10000',
             '[w-comor-hapi WComorHapiServer] invalid opt.onClientChange: must be a function, using default none',
             '[w-comor-hapi WComorHapiServer] invalid opt.funcs: must be a plain object, using default {}',
+            HINT,
         ])
         assert.equal(fk.servers[0].routes[0].path, '/api')
     })
@@ -1319,7 +1339,7 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
         finally {
             console.warn = w
         }
-        assert.deepEqual(msgs, [])
+        assert.deepEqual(msgs, [HINT])
     })
 
     //authenticate與filterFuncs為安全相關之鍵: 給了而非函數即拒(fail-closed), 不視為未給(否則不驗證、不過濾)
@@ -1330,15 +1350,13 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
     ]
     for (let key of ['authenticate', 'filterFuncs']) {
         for (let [title, v] of notFuncs) {
-            it(`${key} ${title} is rejected with a fixed message and no server is started`, function() {
-                assert.throws(function() {
-                    new WComorHapiServer({ [key]: v })
-                }, { message: `invalid opt.${key}: must be a function` })
+            it(`${key} ${title} is rejected with a fixed message and no server is started`, async function() {
+                await rejects({ [key]: v }, `invalid opt.${key}: must be a function`)
                 assert.equal(fk.servers.length, 0)
             })
         }
 
-        it(`${key} whose getter throws is rejected, the error text is not echoed`, function() {
+        it(`${key} whose getter throws is rejected, the error text is not echoed`, async function() {
             let opt = {}
             Object.defineProperty(opt, key, {
                 enumerable: true,
@@ -1346,18 +1364,14 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
                     throw new Error('SECRET-getter-text')
                 },
             })
-            assert.throws(function() {
-                new WComorHapiServer(opt)
-            }, { message: `invalid opt.${key}: must be a function` })
+            await rejects(opt, `invalid opt.${key}: must be a function`)
             assert.equal(fk.servers.length, 0)
         })
 
-        it(`${key} is rejected even with opt.debug=true (no warning and no fallback to the default)`, function() {
+        it(`${key} is rejected even with opt.debug=true (no warning and no fallback to the default)`, async function() {
             getOptReader.resetWarned()
             let msgs = []
-            assert.throws(function() {
-                new WComorHapiServer({ debug: true, funLog: (m) => msgs.push(m), [key]: 5 })
-            }, { message: `invalid opt.${key}: must be a function` })
+            await rejects({ debug: true, funLog: (m) => msgs.push(m), [key]: 5 }, `invalid opt.${key}: must be a function`)
             assert.deepEqual(msgs, [])
             assert.equal(fk.servers.length, 0)
         })
@@ -1378,147 +1392,85 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
 })
 
 
-describe('WComorHapiServer(standalone, start failure is reported, not thrown as an unhandled rejection)', function() {
+describe('WComorHapiServer(standalone, a start failure rejects with the original error)', function() {
 
-    let tag = '[w-comor-hapi WComorHapiServer]'
-    let info = { fn: 'w-comor-hapi WComorHapiServer', reason: 'start' }
     let secret = 'SECRET-start-text'
+    let authenticate = async () => true //給了驗證函數即無提示, 使下列之0次可斷言
 
-    it('a port already in use (real hapi): reported through funLog with type and code only; the process goes on and other servers are unaffected', async function() {
+    it('a port already in use (real hapi): rejects with code EADDRINUSE, nothing else is reported; other servers are unaffected', async function() {
         let busy = await occupyPort()
-        let rh = realHapiAtZero(busy.port)
         let sink = mkSink()
         try {
-            let { unhandled } = await collectUnhandled(async function() {
-                new WComorHapiServer({ port: 8099, funLog: sink.fn, funcs: mkFuncs([]) })
-                await sink.waitFor(1)
+            let { result, unhandled } = await collectUnhandled(function() {
+                return settled(new WComorHapiServer({ port: busy.port, host: '127.0.0.1', funLog: sink.fn, authenticate, funcs: mkFuncs([]) }))
             })
             assert.deepEqual(unhandled, [])
-            assert.deepEqual(sink.msgs, [`${tag} server start failed (Error EADDRINUSE)`])
-            assert.deepEqual(sink.infos, [info])
-            assert.ok(!sink.msgs[0].includes(String(busy.port)), 'the report must not carry the error message')
+            assert.equal(result.ok, false)
+            assert.equal(result.e.code, 'EADDRINUSE')
+            assert.deepEqual(sink.calls, [])
         }
         finally {
-            rh.restore()
-            await rh.stopAll().catch(function() {})
             await busy.close()
         }
 
         //另一個伺服器照常啟動與服務
-        let rh2 = realHapiAtZero()
-        try {
-            new WComorHapiServer({ port: 8099, funcs: mkFuncs([]) })
-            let uri = await rh2.started(0)
-            let r = await call(`${uri}/api`, 'add', { p1: 2, p2: 3 })
+        await withBoot('standalone', { funcs: mkFuncs([]) }, async function(u) {
+            let r = await call(u, 'add', { p1: 2, p2: 3 })
             assert.equal(r.body.output, 5)
-        }
-        finally {
-            rh2.restore()
-            await rh2.stopAll()
-        }
+        })
     })
 
-    it('without a usable funLog the report goes to console.warn', async function() {
-        for (let funLog of [undefined, 5, null, 'x']) {
-            let busy = await occupyPort()
-            let rh = realHapiAtZero(busy.port)
-            let w = mockWarn()
-            try {
-                let { unhandled } = await collectUnhandled(async function() {
-                    new WComorHapiServer({ port: 8099, funLog })
-                    await w.waitFor(1)
-                })
-                assert.deepEqual(unhandled, [], `funLog ${String(funLog)}`)
-            }
-            finally {
-                w.restore()
-                rh.restore()
-                await rh.stopAll().catch(function() {})
-                await busy.close()
-            }
-            assert.deepEqual(w.msgs, [`${tag} server start failed (Error EADDRINUSE)`], `funLog ${String(funLog)}`)
-        }
-    })
-
-    it('an invalid route (real hapi): reported with the error type only, no route text', async function() {
-        let rh = realHapiAtZero()
+    it('a route refused by hapi (no path): rejects with the error of hapi, nothing is reported', async function() {
+        let rh = realHapi()
         let sink = mkSink()
         try {
-            let { unhandled } = await collectUnhandled(async function() {
-                new WComorHapiServer({ port: 8099, funLog: sink.fn, routes: [{ method: 'GET' }] })
-                await sink.waitFor(1)
-            })
-            assert.deepEqual(unhandled, [])
-            assert.deepEqual(sink.msgs, [`${tag} server start failed (Error)`])
-            assert.deepEqual(sink.infos, [info])
+            let r = await settled(new WComorHapiServer({ port: 0, funLog: sink.fn, authenticate, routes: [{ method: 'GET', gate: 'public' }] }))
+            assert.equal(r.ok, false)
+            assert.match(r.e.message, /Invalid route options/) //hapi之原錯誤, 不是本套件之gate檢查
+            assert.deepEqual(sink.calls, [])
+            assert.equal(rh.servers[0].server.info.started, 0) //未開始監聽
         }
         finally {
             rh.restore()
-            await rh.stopAll().catch(function() {})
+            await rh.stopAll()
         }
     })
 
     let causes = [
-        ['hapi.server throws a TypeError', { createError: new TypeError(secret) }, '(TypeError)'],
-        ['start() rejects with an Error that has a code', { startError: Object.assign(new Error(secret), { code: 'EACCES' }) }, '(Error EACCES)'],
-        ['start() rejects with a string', { startError: secret }, '(string)'],
-        ['start() rejects with a plain object', { startError: { message: secret } }, '(object)'],
-        ['start() rejects with null', { startError: null }, '(null)'],
+        ['hapi.server throws a TypeError', 'createError', new TypeError(secret)],
+        ['start() rejects with an Error that has a code', 'startError', Object.assign(new Error(secret), { code: 'EACCES' })],
+        ['start() rejects with a string', 'startError', secret],
+        ['start() rejects with a plain object', 'startError', { message: secret }],
+        ['start() rejects with null', 'startError', null],
     ]
-    for (let [title, cfg, want] of causes) {
-        it(`${title}: the report holds the fixed wording and the safe summary ${want}`, async function() {
-            let fk = fakeHapiServer(cfg)
+    for (let [title, key, err] of causes) {
+        it(`${title}: rejects with that same value, nothing is reported`, async function() {
+            let fk = fakeHapiServer({ [key]: err })
             let sink = mkSink()
+            let r
             try {
-                let { unhandled } = await collectUnhandled(async function() {
-                    new WComorHapiServer({ funLog: sink.fn })
-                    await sink.waitFor(1)
-                })
-                assert.deepEqual(unhandled, [])
+                r = await settled(new WComorHapiServer({ funLog: sink.fn, authenticate }))
             }
             finally {
                 fk.restore()
             }
-            assert.deepEqual(sink.msgs, [`${tag} server start failed ${want}`])
-            assert.ok(!sink.msgs[0].includes(secret), 'the report must not carry the error message')
+            assert.equal(r.ok, false)
+            assert.equal(r.e, err)
+            assert.deepEqual(sink.calls, [])
         })
     }
 
-    it('a funLog that throws or rejects does not raise an unhandled rejection', async function() {
-        for (let mk of [(f) => function(m, i) {
-            f(m, i)
-            throw new Error(secret)
-        }, (f) => async function(m, i) {
-            f(m, i)
-            throw new Error(secret)
-        }]) {
-            let fk = fakeHapiServer({ startError: new Error(secret) })
-            let sink = mkSink()
-            try {
-                let { unhandled } = await collectUnhandled(async function() {
-                    new WComorHapiServer({ funLog: mk(sink.fn) })
-                    await sink.waitFor(1)
-                })
-                assert.deepEqual(unhandled, [])
-            }
-            finally {
-                fk.restore()
-            }
-            assert.equal(sink.msgs.length, 1)
-        }
-    })
-
-    it('a successful start reports nothing', async function() {
+    it('a successful start with authenticate given reports nothing', async function() {
         let fk = fakeHapiServer()
         let sink = mkSink()
         let w = mockWarn()
         try {
-            let { unhandled } = await collectUnhandled(async function() {
-                new WComorHapiServer({ funLog: sink.fn })
-                await tick()
-                await tick()
+            let { result, unhandled } = await collectUnhandled(function() {
+                return settled(new WComorHapiServer({ funLog: sink.fn, authenticate }))
             })
             assert.deepEqual(unhandled, [])
+            assert.equal(result.ok, true)
+            assert.equal(result.v.port, fk.port) //hapi所報之實際埠, 不是opt.port
         }
         finally {
             w.restore()
@@ -1532,43 +1484,10 @@ describe('WComorHapiServer(standalone, start failure is reported, not thrown as 
 })
 
 
-describe('WComorHapiServer(standalone, real Hapi on port 0)', function() {
-
-    it('starts its own server and serves calls; the given port is passed to hapi', async function() {
-        let rh = realHapiAtZero()
-        try {
-            new WComorHapiServer({ port: '8098', funcs: mkFuncs([]) })
-            rh.restore()
-            let uri = await rh.started(0)
-            assert.equal(rh.servers[0].cfg.port, 8098)
-            let r = await call(`${uri}/api`, 'add', { p1: 2, p2: 3 })
-            assert.equal(r.body.output, 5)
-        }
-        finally {
-            rh.restore()
-            await rh.stopAll()
-        }
-    })
-
-})
-
-
-//settled, 有界等待pm之落定, 回傳{ ok, v }(成功)或{ ok: false, e }(拒絕); 逾時即回{ hang: true }(不懸置)
-function settled(pm, ms = 3000) {
-    let t
-    return Promise.race([
-        pm.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e })),
-        new Promise(function(resolve) {
-            t = setTimeout(() => resolve({ hang: true }), ms)
-        }),
-    ]).finally(() => clearTimeout(t))
-}
-
-
 //withWo, 以外部hapi伺服器掛載funcs, 並以真實使用者端(token 'tk')取得操作物件
 async function withWo(funcs, fn) {
     let host = await startHost(function(server) {
-        new WComorHapiServer({ serverHapi: server, funcs })
+        new WComorHapiServer({ serverHapi: server, funcs, funLog: () => {} })
     })
     try {
         let wo = await new WComorHapiClient({ url: host.url, token: 'tk' })
@@ -1578,6 +1497,31 @@ async function withWo(funcs, fn) {
         await host.stop()
     }
 }
+
+
+describe('WComorHapiServer(standalone, real Hapi on port 0)', function() {
+
+    it('starts its own server and serves calls; the given port is passed to hapi', async function() {
+        let free = await occupyPort()
+        await free.close() //取得一個沒有人監聽之埠
+        let rh = realHapi()
+        try {
+            let { port, close } = await new WComorHapiServer({ port: String(free.port), host: '127.0.0.1', funLog: () => {}, funcs: mkFuncs([]) })
+            assert.equal(rh.servers.length, 1)
+            assert.equal(rh.servers[0].cfg.port, free.port) //整數字串轉為整數
+            assert.equal(port, free.port)
+            let r = await call(`http://127.0.0.1:${port}/api`, 'add', { p1: 2, p2: 3 })
+            assert.equal(r.body.output, 5)
+            await close()
+            await assert.rejects(call(`http://127.0.0.1:${port}/api`, 'add', { p1: 2, p2: 3 }), (err) => err.cause.code === 'ECONNREFUSED')
+        }
+        finally {
+            rh.restore()
+            await rh.stopAll()
+        }
+    })
+
+})
 
 
 describe('WComorHapiServer + WComorHapiClient (real HTTP): error replies through cvErr', function() {
