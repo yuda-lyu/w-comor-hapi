@@ -350,7 +350,9 @@ await srv.close()
 | 該回覆之本文 | HTTP錯誤而本文不是本套件伺服端之格式,如反向代理所回之HTML字串 |
 | 帶`code`之`Error` | `W_COMOR_INVALID_INPUT`為輸入無法傳輸而未送出;`W_COMOR_CLOSED`為使用端已呼叫`close()` |
 
-取得函數名單失敗時,建構所回傳之Promise不落定,每次嘗試以同樣之值呼叫`opt.error`一次並每秒重試;回覆之形狀不符時其值為字串`'no funcs'`.`opt.token`、`opt.url`無效者不重試,該Promise以`Error`reject;`opt.url`無效指不是非空字串、去頭尾空白後仍含空白或控制字元(須以百分比編碼)、帶使用者名稱或密碼、無法剖析(瀏覽器內之相對網址以頁面網址為基底,Node.js內則無法剖析),或協定不是http、https.無法剖析與協定不符者於首次連線時判定;全域`axios`之請求攔截器先拋錯者不判定網址,照一般之連線失敗重試.
+取得函數名單失敗(含連線失敗)時每秒重試,沒有不再重試之情形,故建構所回傳之Promise不落定,至取得名單才完成;每次嘗試以同樣之值呼叫`opt.error`一次,回覆之形狀不符時其值為字串`'no funcs'`.失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.
+
+`opt.token`、`opt.url`無效者不重試,該Promise以`Error`reject;`opt.url`無效指不是非空字串、去頭尾空白後仍含空白或控制字元(須以百分比編碼)、帶使用者名稱或密碼、無法剖析(瀏覽器內之相對網址以頁面網址為基底,Node.js內則無法剖析),或協定不是http、https.無法剖析與協定不符者於首次連線時判定;全域`axios`之請求攔截器先拋錯者不判定網址,照一般之連線失敗重試.
 
 `opt.error`、`opt.reconn`拋錯者,不影響重試與其後之呼叫;該錯誤於下一輪事件迴圈原樣拋出,成為未捕捉之例外,Node.js預設會因此結束行程.要使行程續行,請於回呼內自行攔下,或以`process.on('uncaughtException')`處理.
 
@@ -364,6 +366,14 @@ await srv.close()
 - 回覆一律以JSON解讀,不受`axios.defaults.responseType`影響;`axios.defaults.transformResponse`與回應攔截器照常作用,改變回覆形狀(`{ output, reject }`)者會使本套件取不到函數名單
 - 瀏覽器內自行載入之`axios`須為1.5.0以上
 - 較大之請求被拒絕時,請求端可能只看到連線中斷,使用端得到`'can not connection'`
+
+## Upgrade notes: a warning when the function list can not be obtained (after 1.1.76)
+
+There are no breaking changes.
+
+### New
+
+* A warning when the function list can not be obtained and there is no usable `opt.error` (client): with `opt.debug: true` one fixed line is printed (`opt.funLog` or `console.warn`), once for each process. It does not contain the reason; give `opt.error` to get it. Without `opt.error` and without `opt.debug` nothing shows the reason, as before.
 
 ## Upgrade notes: authentication before the body, one reply shape and closing (after 1.1.75)
 

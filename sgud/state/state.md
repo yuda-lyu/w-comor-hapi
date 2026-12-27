@@ -2,7 +2,7 @@
 
 本檔記載已開發功能之最新狀態(只記現況,不寫過程;過程寫入`sgud/exp/experience.md`).規則帳本為藍圖(`sgud/rule/rulebook.md`),兩者比對即知尚未做到者.
 
-更新日:2026-12-26.套件版本 1.1.75;下列驗證早於本體、回覆形狀、`gate`、關閉等改動晚於 1.1.75,須 wsemi ≥ 1.9.127.伺服端與使用者端須同時升級.
+更新日:2026-12-26.套件版本 1.1.76(驗證早於本體、回覆形狀、`gate`、關閉等改動,晚於 1.1.75),須 wsemi ≥ 1.9.127;取得名單失敗之提示(R31)晚於 1.1.76,尚未發布.伺服端與使用者端須同時升級.
 
 ## 功能現況
 
@@ -20,7 +20,7 @@
 | 自訂路由(`opt.routes`) | 部分;須寫 `gate`:`'public'` 與 `'login'` 已提供,[須某權限]未提供(由處理函數自行判斷) | R19、R24 | `api-server-setup` |
 | `onClientChange(clients, opt)` | 完成;只計已通過驗證之請求,`clients` 與 `opt` 為複本,`headers` 不含權杖,`info` 為純資料複本 | R10、R12 | `api-server`、`api-server-setup` |
 | 診斷(`opt.funLog`、`opt.logDetail`) | 完成;第 1、2 引數不含錯誤訊息文字,第 3 引數為遮憑證後之錯誤 | R12、R20 | `api-server-setup`、`api-server-guard` |
-| 使用者端(`WComorHapiClient`) | 完成;`token`、`url` 給了而無效即拒,`url` 帶使用者名稱或密碼者、去頭尾空白後仍含空白或控制字元者亦拒;網址無效依網址本身判定;權杖與本體不受全域攔截器與 `axios.defaults.auth` 影響;被拒之呼叫 reject;取得名單失敗每次嘗試通知一次並每秒重試;`opt.error`、`opt.reconn` 拋錯不影響重試與其後之呼叫,該錯誤仍浮現為未捕捉之例外;函數名稱以路徑判斷,互為前段者皆可呼叫且與名單次序無關,無法綁定之名稱與 `then`(含其他寫法)整個略過而不留下空的上層;輸入只序列化一次,無法傳輸者不送出;可 `close()`,於回呼內或輸入序列化途中呼叫者亦同,其後不再通知任何回呼;上傳、下載模式已移除 | R9、R14、R18、R21、R22、R23、R26、R28 | `api-client`、`api-client-guard`、`api-callback`、`api-close-reentry`、`api-transfer`、`api-server`(整合) |
+| 使用者端(`WComorHapiClient`) | 完成;`token`、`url` 給了而無效即拒,`url` 帶使用者名稱或密碼者、去頭尾空白後仍含空白或控制字元者亦拒;網址無效依網址本身判定;權杖與本體不受全域攔截器與 `axios.defaults.auth` 影響;被拒之呼叫 reject;取得名單失敗每次嘗試通知一次並每秒重試,沒有可用之 `opt.error` 者於 `debug` 為 `true` 時每個行程提示一次(晚於 1.1.76);`opt.error`、`opt.reconn` 拋錯不影響重試與其後之呼叫,該錯誤仍浮現為未捕捉之例外;函數名稱以路徑判斷,互為前段者皆可呼叫且與名單次序無關,無法綁定之名稱與 `then`(含其他寫法)整個略過而不留下空的上層;輸入只序列化一次,無法傳輸者不送出;可 `close()`,於回呼內或輸入序列化途中呼叫者亦同,其後不再通知任何回呼;上傳、下載模式已移除 | R9、R14、R18、R21、R22、R23、R26、R28、R31、R32 | `api-client`、`api-client-guard`、`api-nofuncs`、`api-callback`、`api-close-reentry`、`api-transfer`、`api-server`(整合) |
 
 ## 已知缺口與待辦
 
@@ -30,6 +30,12 @@
 - 不做之項目與理由見帳本〈不做〉與〈站點全集〉之 CH3、CH4、CH11、CH12;其餘觀察見〈已知限制與觀察〉。
 
 ## 最近一次驗證
+
+### cp1602(2026-12-26)
+
+- 範圍:使用者端取得名單失敗而沒有可用之 `opt.error` 之提示(R31)、取名單失敗一律重試而建構之 Promise 不落定(R32).Node v26.15.1、wsemi 1.9.127.
+- 全套 `npm test`:860 案、0 失敗(新增 `api-nofuncs` 39).改動檔 ESLint 0 錯.
+- 以改動前之 `src` 跑新增之案會紅;7 項改動逐項改回皆使測試轉紅.`notifyNoFuncs` 內之已關閉判斷於本套件為第二層(`fail` 先判),兩層一併拿掉才轉紅.
 
 ### ex1533b(2026-12-26)
 
