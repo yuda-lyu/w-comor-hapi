@@ -110,6 +110,8 @@ describe('WComorHapiClient without a function list', function() {
             let con = mockWarn()
             try {
                 await failTimes(refuse, { debug: true }, 2)
+                assert.deepEqual(con.calls, [[NO_LIST[0]]])
+                getOptReader.resetWarned() //未重設者, 其後不輸出只因警告已給過一次
                 await failTimes(refuse, {}, 1)
             }
             finally {

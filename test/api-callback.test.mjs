@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { runInChild } from './tools/callbackHelper.mjs'
 
 
-//spec(src/WComorHapiClient.mjs之JSDoc opt.error、opt.reconn與close; sgud/rule/rulebook.md R28):
+//spec(src/WComorHapiClient.mjs之JSDoc opt.error、opt.reconn與close; sgud/rule/rulebook_client.md R28):
 //  opt.error、opt.reconn拋錯者, 例外照樣浮現(下一輪事件迴圈原樣拋出, 為同一個物件), 不打斷本套件之重試、取得名單與各呼叫之落定
 //  於回呼內呼叫close()者(含其後拋錯者), 不再有任何回呼, 不再重試
 //各案於同一個子行程內同時進行(test/tools/callbackHelper.mjs): 取名單第1次為驗證不通過, 第2次為回覆之形狀不符, 第3次成功

@@ -2,25 +2,27 @@
 
 本檔記載已開發功能之最新狀態(只記現況,不寫過程;過程寫入`sgud/exp/experience.md`).規則帳本為藍圖(`sgud/rule/rulebook.md`),兩者比對即知尚未做到者.
 
-更新日:2026-12-26.套件版本 1.1.76(驗證早於本體、回覆形狀、`gate`、關閉等改動,晚於 1.1.75),須 wsemi ≥ 1.9.127;取得名單失敗之提示(R31)晚於 1.1.76,尚未發布.伺服端與使用者端須同時升級.
+更新日:2027-01-01.套件版本 1.1.79,須 wsemi ≥ 1.9.135;下列標[晚於 1.1.79]者為其後之改動,見 README〈Upgrade notes: the clients that are counted, names and addresses (after 1.1.79)〉.1.1.75 以前之伺服端與使用者端須同時升級.
 
 ## 功能現況
 
 | 功能 | 狀態 | 規則帳本 | 測試檔 |
 |---|---|---|---|
 | 伺服器端獨立啟動 | 完成;建構子回傳 Promise,開始監聽後 resolve `{ port, close }`,啟動失敗以原錯誤 reject;`port`(0~65535)與 `host` 給了而無效即拒 | R2、R21 | `api-server`、`api-server-setup` |
-| 伺服器端掛入外部 hapi 伺服器(`opt.serverHapi`) | 完成;建構當下掛載,resolve `{ port: null, close }`;`close()` 不停止該伺服器,本套件之路由其後回 503,重複呼叫與重入皆得同一個 Promise;該伺服器以 `routes.ext` 設之擴充對 api 路由照常生效 | R1、R3、R21、R25 | `api-server`、`api-server-setup`、`api-server-guard`、`api-close-reentry` |
+| 伺服器端掛入外部 hapi 伺服器(`opt.serverHapi`) | 完成;建構當下掛載,resolve `{ port: null, close }`;`close()` 不停止該伺服器,本套件之路由其後回 503(路由仍在,同一伺服器再掛入須換 `apiName`),重複呼叫與重入皆得同一個 Promise;該伺服器以 `routes.ext` 設之擴充對 api 路由照常生效 | R1、R3、R21、R25 | `api-server`、`api-server-setup`、`api-server-guard`、`api-close-reentry` |
 | 請求目標不含路徑者回 400(自建與外部伺服器) | 完成 | R27 | `api-server-guard` |
 | 驗證(`opt.authenticate`) | 完成;權杖由標頭 `Authorization` 取得,於讀取本體前驗證,恰為 `true` 才通過,不通過為 HTTP 401;非同步者以 `opt.checkTimeoutMs` 限時;未給者放行並提示一次 | R4、R11、R15、R20 | `api-server-guard`、`api-server`、`api-server-setup` |
-| 依 token 過濾可用函數(`opt.filterFuncs`) | 完成;每次 `getFuncs` 與每次呼叫(含不存在之函數)皆先執行;失敗為 `can not filter functions` | R5、R11 | `api-server`、`api-server-setup` |
-| 請求本體之限制 | 完成;只收 JSON、上限 `opt.maxMessageBytes`(預設 100 MB)、收完本體有時限.JSON 之元素數沒有獨立上限(D3 未完全滿足) | R16 | `api-server-guard` |
-| 函數呼叫與回覆 | 完成;回覆一律為 JSON,鍵只有 `output` 與 `reject`,不含請求內容;函數之回傳值只序列化一次,無法傳輸與序列化後消失者為 `can not serialize output`;凡函數沒有正常完成者皆帶 `reject: true`;HTTP 錯誤之本文為同一形狀,另組回覆而不改寫錯誤物件 | R6、R7、R8、R13、R17、R18 | `api-server-guard`、`api-server`、`api-transfer`、`unit-util` |
+| 依 token 過濾可用函數(`opt.filterFuncs`) | 完成;每次 `getFuncs` 與每次呼叫(含不存在之函數)皆先執行;失敗為 `can not filter functions` | R5、R11 | `api-server`、`api-server-setup`、`api-funcs` |
+| 函數名單與函數本體(`opt.funcs`) | 完成;建立時取一次,其後增刪改不影響已建立之服務(晚於 1.1.79) | R33 | `api-funcs` |
+| 請求本體之限制 | 完成;只收 JSON、上限 `opt.maxMessageBytes`(預設 100 MB)、收完本體有時限;`opt.routes` 之各路由由其 `options.payload` 設定(未設者 1 MB).JSON 之元素數沒有獨立上限(D3 未完全滿足) | R16 | `api-server-guard` |
+| 函數呼叫與回覆 | 完成;回覆一律為 JSON,鍵只有 `output` 與 `reject`,不含請求內容;函數之回傳值只序列化一次,無法傳輸與序列化後消失者為 `can not serialize output`,各種值經傳輸後成為何值見 README 之表;凡函數沒有正常完成者皆帶 `reject: true`;HTTP 錯誤之本文為同一形狀,另組回覆而不改寫錯誤物件 | R6、R7、R8、R13、R17、R18 | `api-server-guard`、`api-server`、`api-transfer`、`api-json`、`unit-util` |
 | `getFuncs` 為保留名稱 | 完成;`opt.funcs` 有同名者不列入名單、不執行,啟動時提示一次 | R29 | `api-transfer` |
 | 應用端交出之串流開啟或關閉失敗時服務照常;請求本體之後還有不合語法之內容者回 400 而服務照常 | 完成;前者只包自建伺服器之 `opt.routes`,後者自建伺服器之全部路由,外部伺服器只及於本套件之 api 路由 | R30 | `api-server-stream` |
 | 自訂路由(`opt.routes`) | 部分;須寫 `gate`:`'public'` 與 `'login'` 已提供,[須某權限]未提供(由處理函數自行判斷) | R19、R24 | `api-server-setup` |
-| `onClientChange(clients, opt)` | 完成;只計已通過驗證之請求,`clients` 與 `opt` 為複本,`headers` 不含權杖,`info` 為純資料複本 | R10、R12 | `api-server`、`api-server-setup` |
+| `onClientChange(clients, opt)` | 完成;只計已通過驗證之請求,`clients` 與 `opt` 為複本,`headers` 不含權杖,`info` 為純資料複本;沒有 `clientId` 之請求各計一筆,連線中斷者即移除並通知(晚於 1.1.79) | R10、R12、R35 | `api-server`、`api-server-setup`、`api-clients` |
 | 診斷(`opt.funLog`、`opt.logDetail`) | 完成;第 1、2 引數不含錯誤訊息文字,第 3 引數為遮憑證後之錯誤 | R12、R20 | `api-server-setup`、`api-server-guard` |
-| 使用者端(`WComorHapiClient`) | 完成;`token`、`url` 給了而無效即拒,`url` 帶使用者名稱或密碼者、去頭尾空白後仍含空白或控制字元者亦拒;網址無效依網址本身判定;權杖與本體不受全域攔截器與 `axios.defaults.auth` 影響;被拒之呼叫 reject;取得名單失敗每次嘗試通知一次並每秒重試,沒有可用之 `opt.error` 者於 `debug` 為 `true` 時每個行程提示一次(晚於 1.1.76);`opt.error`、`opt.reconn` 拋錯不影響重試與其後之呼叫,該錯誤仍浮現為未捕捉之例外;函數名稱以路徑判斷,互為前段者皆可呼叫且與名單次序無關,無法綁定之名稱與 `then`(含其他寫法)整個略過而不留下空的上層;輸入只序列化一次,無法傳輸者不送出;可 `close()`,於回呼內或輸入序列化途中呼叫者亦同,其後不再通知任何回呼;上傳、下載模式已移除 | R9、R14、R18、R21、R22、R23、R26、R28、R31、R32 | `api-client`、`api-client-guard`、`api-nofuncs`、`api-callback`、`api-close-reentry`、`api-transfer`、`api-server`(整合) |
+| 使用者端(`WComorHapiClient`) | 完成;`token`、`url` 給了而無效即拒,`url` 帶使用者名稱或密碼者、去頭尾空白後仍含空白、控制字元或格式字元(晚於 1.1.79)者亦拒;網址無效依網址本身判定;權杖與本體不受全域攔截器與 `axios.defaults.auth` 影響;被拒之呼叫 reject;取得名單失敗每次嘗試通知一次並每秒重試,沒有可用之 `opt.error` 者於 `debug` 為 `true` 時每個行程提示一次(晚於 1.1.76);`opt.error`、`opt.reconn` 拋錯不影響重試與其後之呼叫,該錯誤仍浮現為未捕捉之例外;函數名稱以路徑判斷,互為前段者皆可呼叫且與名單次序無關,無法綁定之名稱與 `then`、`toJSON`(後者晚於 1.1.79;含其他寫法)整個略過而不留下空的上層;輸入只序列化一次,無法傳輸者不送出;可 `close()`,於回呼內或輸入序列化途中呼叫者亦同,其後不再通知任何回呼;上傳、下載模式已移除 | R9、R14、R18、R21、R22、R23、R26、R28、R31、R32、R36 | `api-client`、`api-client-guard`、`api-client-fail`、`api-nofuncs`、`api-callback`、`api-close-reentry`、`api-transfer`、`api-server`(整合) |
+| 相依宣告與實際載入一致 | 完成;`@hapi/inert` 仍列出而 `src/` 不載入(使用端註冊所用) | R34 | `unit-deps` |
 
 ## 已知缺口與待辦
 
@@ -30,6 +32,12 @@
 - 不做之項目與理由見帳本〈不做〉與〈站點全集〉之 CH3、CH4、CH11、CH12;其餘觀察見〈已知限制與觀察〉。
 
 ## 最近一次驗證
+
+### cm1884(2027-01-01)
+
+- 範圍:`opt.funcs` 於建立時取一次(R33)、相依宣告之守門(R34)、執行中請求之計數與離開(R35)、失敗值不含 token(R36)、各種值之傳輸結果(README 之表,`api-json`)、`toJSON` 不綁定與網址之格式字元(R21).Node v26.15.1、hapi 21.4.15、axios 1.23.0、wsemi 1.9.134.
+- 全套 `npm test`:935 案、0 失敗、連跑 2 次,依賴升為 wsemi 1.9.135 後主控另跑一次相同(`all` 1、`api-callback` 5、`api-client` 26、`api-client-fail` 18、`api-client-guard` 200、`api-clients` 10、`api-close-reentry` 14、`api-funcs` 6、`api-json` 10、`api-nofuncs` 39、`api-server` 389、`api-server-guard` 88、`api-server-setup` 64、`api-server-stream` 21、`api-transfer` 30、`unit-deps` 3、`unit-util` 11).ESLint 0 錯.
+- 以改動前之 `src` 跑新增之案會紅;機械變異(本輪改動行,不抽樣):85 項,首輪全數被殺.
 
 ### cp1602(2026-12-26)
 

@@ -80,12 +80,20 @@ function isEncodable(v) {
 let ERR_URL = 'invalid opt.url: can not create a connection'
 
 
-//readUrl, 讀取網址, 回傳去頭尾空白者, 相對網址亦可; 沒有內容、仍含空白或控制字元者回傳null: 網址之解析會默默移除定位與換行, 所連者即為另一個名稱
+//readUrl, 讀取網址, 回傳去頭尾空白者, 相對網址亦可, 不可用者回傳null
 function readUrl(v) {
     let s = v.trim()
-    if (s === '' || /[\s\p{Cc}]/u.test(s)) {
+
+    //check, 沒有內容
+    if (s === '') {
         return null
     }
+
+    //check, 去頭尾空白後任何一處含空白、控制字元或看不見之格式字元(如U+200B、U+00AD)者不收: 網址之解析會默默移除其中之定位、換行與主機內之格式字元, 所連者即為另一個名稱, 故須先判定
+    if (/[\s\p{Cc}\p{Cf}]/u.test(s)) {
+        return null
+    }
+
     return s
 }
 
@@ -137,8 +145,8 @@ function bindFuncs(funcs, genFunc) {
 
     items.forEach(function({ name, path }) {
 
-        //check, 操作物件由Promise交出, 有名為then之函數者會被當成thenable, 使建構永不落定且該函數被自動呼叫, 故不綁定; then.x與a.then不受限
-        if (isEqual(path, ['then'])) {
+        //check, 整條路徑只有then或toJSON一段者不綁定, then.x與a.then等多段者不受限: 操作物件由Promise交出, 有名為then之函數者會被當成thenable, 使建構永不落定且該函數被自動呼叫; 有名為toJSON之函數者, 對操作物件執行JSON.stringify即送出一次呼叫
+        if (isEqual(path, ['then']) || isEqual(path, ['toJSON'])) {
             return
         }
 
@@ -198,13 +206,13 @@ function callUser(fn, ...args) {
  * 使用全域之axios送出，瀏覽器內自行載入axios者須為1.5.0以上。標頭Authorization與請求本體一律以本套件所給者送出，不受全域axios之請求攔截器與axios.defaults.auth影響；攔截器所加之其他標頭照常送出，加入本體之欄位則會被捨棄；攔截器自行指定config.adapter者照用該adapter，其所收到之標頭與本體亦為本套件所給者。攔截器所見之config.data為JSON字串，不可當成物件改寫。例外：攔截器或axios.defaults.baseURL所給之網址帶使用者名稱或密碼者，axios會改送Basic認證，請勿如此設定。於全域axios設有回應攔截器者，會收到驗證不通過之HTTP 401，攔截器須把原錯誤交回(return Promise.reject(error))，否則呼叫只得'can not connection'。
  *
  * @param {Object} opt 輸入設定參數物件
- * @param {String} [opt.url='http://localhost:8080/api'] 輸入http API伺服器網址，需為非空字串，給了而無效時建構所回傳之Promise以Error('invalid opt.url: must be a non-empty string')reject，帶使用者名稱或密碼者以Error('invalid opt.url: must not contain a username or password')reject；去頭尾空白後沒有內容，或仍含空白或控制字元者(須以百分比編碼)以Error('invalid opt.url: can not create a connection')reject，不送出請求；網址無法剖析(如Node.js內之相對網址；瀏覽器內以頁面網址為基底故可用)，或協定不是http、https者，於首次連線失敗時以同一錯誤reject並停止，不呼叫opt.error亦不重試(全域axios之請求攔截器先拋錯者不判定網址，照一般之連線失敗重試)，其餘之連線失敗一律呼叫opt.error並重試，預設為'http://localhost:8080/api'
+ * @param {String} [opt.url='http://localhost:8080/api'] 輸入http API伺服器網址，需為非空字串，給了而無效時建構所回傳之Promise以Error('invalid opt.url: must be a non-empty string')reject，帶使用者名稱或密碼者以Error('invalid opt.url: must not contain a username or password')reject；去頭尾空白後沒有內容，或仍含空白、控制字元或格式字元(如零寬空格)者(須以百分比編碼)以Error('invalid opt.url: can not create a connection')reject，不送出請求；網址無法剖析(如Node.js內之相對網址；瀏覽器內以頁面網址為基底故可用)，或協定不是http、https者，於首次連線失敗時以同一錯誤reject並停止，不呼叫opt.error亦不重試(全域axios之請求攔截器先拋錯者不判定網址，照一般之連線失敗重試)，其餘之連線失敗一律呼叫opt.error並重試，預設為'http://localhost:8080/api'
  * @param {String} [opt.token='*'] 輸入使用者認證用token，須為非空且不含孤立代理碼元之字串，未給(undefined、null)取預設'*'；給了而無效時建構所回傳之Promise以Error('invalid opt.token: must be a non-empty well-formed string')reject(固定訊息不含傳入之值)，opt本身非一般物件時以Error('invalid opt: must be a readable object')reject
  * @param {Function} [opt.error] 輸入監聽error函數，於取得函數名單失敗時呼叫，每次嘗試恰一次，其後每1秒自行重試。傳入之值：驗證不通過為{ err: 'can not authenticate token' }，伺服器端opt.filterFuncs失敗為{ err: 'can not filter functions' }，其他HTTP錯誤為伺服器回覆之output(如{ err: 'server is closed' })或回覆本文，連線失敗或HTTP錯誤而沒有本文為'can not connection'，回覆之形狀不符為'no funcs'。連上後各呼叫之失敗不經此函數。失敗之原因只經此函數通知，沒有可用者(未給或非函數)則opt.debug為true時輸出一次固定訊息之警告(每個行程一次，不含原因)，未給opt.error又未開opt.debug者看不出原因。其拋錯不影響重試，該錯誤於下一輪事件迴圈原樣拋出，成為未捕捉之例外：Node.js預設會結束行程，須自行攔下，或以process.on('uncaughtException')處理
  * @param {Function} [opt.reconn] 輸入監聽reconn函數，於每次重試之前呼叫。其拋錯不影響該次重試，處置同opt.error
- * @param {Boolean} [opt.debug=false] 輸入是否輸出警告: 選配之鍵給了而無效，或給了未宣告之鍵(debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名單失敗，須恰為true才生效，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否輸出警告: 選配之鍵給了而無效，或給了未宣告之鍵(debug、funLog兩鍵本身無效者除外，取預設而不警告)，與沒有可用之opt.error而取得函數名單失敗，每個行程對同一選項各一次，須恰為true才生效，預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，未給則用console.warn，預設null
- * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。名稱以路徑解讀(同lodash之路徑規則)，各層皆為一般物件(a.0之a亦同，不是陣列)，a.b與a["b"]等同指一處者只提供其一。一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關；無法綁定之名稱略過，其餘照常可用：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then一段者(物件由Promise交出，有名為then之函數會被當成Promise而永不落定；then.x、a.then不受限)。
+ * @returns {Promise} 回傳Promise，resolve為映射伺服器端可用函數之物件，各函數輸入皆為單一物件，各函數回傳皆為Promise，用resolve與reject處理回傳結果。名稱以路徑解讀(同lodash之路徑規則)，各層皆為一般物件(a.0之a亦同，不是陣列)，a.b與a["b"]等同指一處者只提供其一。一個名稱可為另一名稱之前段(如user與user.group)，兩者皆可呼叫，結果與名單之次序無關；無法綁定之名稱略過，其餘照常可用：下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，任一段為__proto__、constructor或prototype者(整個略過，不留下空的上層)，以及路徑只有then或toJSON一段者(物件由Promise交出，有名為then之函數會被當成Promise而永不落定；有名為toJSON之函數者，以JSON.stringify處理該物件即送出一次呼叫；then.x、a.then、a.toJSON不受限)。
  * 呼叫失敗一律reject，其值有四種：字串'can not connection'(連線失敗、HTTP 2xx而本文不是JSON物件，或HTTP錯誤而沒有本文)；伺服器回傳之output物件{ err, name, code }(驗證不通過、找不到函數或該token不可用、伺服器端函數拋錯或reject、回傳值無法傳輸，以及伺服器之其他HTTP錯誤)；HTTP錯誤而本文不是本套件伺服器之格式者為該回覆本文(如反向代理之HTML字串)；帶code之Error('W_COMOR_INVALID_INPUT'為輸入無法傳輸而未送出，訊息為'can not serialize input'：無法序列化(如BigInt、循環參照)，或序列化後消失(函數、Symbol、toJSON回傳undefined者；undefined與未給者以null送出，不在此列)；'W_COMOR_CLOSED'為已close，含input之toJSON或存取器於序列化途中呼叫close者)。伺服器端函數自己回傳{ err }屬正常結果而resolve。
  * 取得函數名單失敗(含連線失敗)時每1秒自行重試，沒有不再重試之情形(opt.url無效者除外，見上)，故所回傳之Promise於取得名單之前不落定。
  * 函數名單以函數名稱getFuncs向伺服器端取得，回覆之output須為{ sys: 'sys', funcs: 陣列 }(自寫伺服器端者亦須如此)，陣列內不是非空字串者略過。
@@ -541,7 +549,7 @@ export default WComorHapiClient
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 09:56:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 05:11:06 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

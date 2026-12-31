@@ -325,18 +325,34 @@ await srv.close()
 - `opt.routes`之每條路由皆須寫`gate`:`'public'`為任何人可用,`'login'`為須通過與api相同之驗證.須特定權限者由該路由之處理函數自行判斷
 - 應用端交出之串流開啟或關閉失敗時,服務照常;請求本體之後還有不合語法之內容者,回HTTP 400而服務照常
 - `opt.funcs`須為一般物件,其餘(如類別實例、陣列)視為未給;無法讀取者(存取器拋錯、已撤銷之`Proxy`)拒絕啟動
-- `opt.debug: true`時(使用端亦同),給了而無效因而改用預設之選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
-- 給了`opt.serverHapi`時不使用`opt.routes`,自訂路由及其驗證由該伺服器自理;`close()`不會停止該伺服器,只使本套件之路由一律回HTTP 503
+- 函數名單與各函數於建立伺服端時取一次,其後增加、刪除或改寫`opt.funcs`之成員者,不影響已建立之伺服端;要更換請關閉後重新建立
+- `opt.debug: true`時(使用端亦同),給了而無效因而改用預設之選項,每個行程對同一選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
+- 給了`opt.serverHapi`時不使用`opt.routes`,自訂路由及其驗證由該伺服器自理;`close()`不會停止該伺服器,只使本套件之路由一律回HTTP 503;該路由仍留在該伺服器上,同一伺服器要再掛入本套件者須換`opt.apiName`
 - 請求目標不含路徑者(如`scheme://host`)一律回HTTP 400;給了`opt.serverHapi`時亦於該伺服器註冊此項檢查,不影響其他請求
 - 該伺服器以`routes.ext`設之全路由擴充對本套件之路由照常生效:`onPreAuth`先於本套件之驗證執行,`onPreResponse`於錯誤轉為本套件之回覆形狀之後執行.以`server.rules`給之`ext.onPreAuth`、`ext.onPreResponse`對本套件之路由不生效,把關請改用`routes.ext`或`server.ext`.該伺服器之`routes.payload`設`output: 'stream'`或`parse: false`者,本套件不可用
 - 函數名稱以路徑解讀(同`lodash`之`toPath`):`a.b`與`a["b"]`指同一處,使用端只提供其一;各層皆為一般物件,`a.0`之`a`亦不是陣列
 - 一個函數名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫,與名單之次序無關.使用端無法提供之名稱會略過,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`、`user.length`),以及任一段為`__proto__`、`constructor`或`prototype`者(整個略過,不留下空的上層)
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
-- 函數名稱勿取為`then`(含`["then"]`等同一路徑之寫法):使用端之操作物件由Promise交出,有名為`then`之函數會被當成Promise而永不落定,故使用端不提供該名稱(`then.x`、`a.then`不受限)
-- 單次請求本體之上限為`opt.maxMessageBytes`(預設100 MB,對解壓後計算),超過者回HTTP 413
+- 函數名稱勿取為`then`或`toJSON`(含`["then"]`等同一路徑之寫法),使用端略過這兩個名稱而無法呼叫:使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise;含名為`toJSON`之函數者,以`JSON.stringify`處理該物件即送出一次呼叫.`then.x`、`a.then`、`a.toJSON`可用
+- 單次請求本體之上限為`opt.maxMessageBytes`(預設100 MB,對解壓後計算),超過者回HTTP 413.只適用於本套件之api路由,`opt.routes`之各路由由其`options.payload`設定(未設者為hapi之預設,本體上限1 MB)
+- `opt.onClientChange`只計本套件之api路由上處理中之請求:帶`clientId`者(本套件之使用端皆帶)同一`clientId`計為一筆,沒有者每個請求各計一筆,以`connId`區分.連線中斷者即移除並通知,不等其函數完成;該函數照常執行到完成,結果不送出
 
 ### 輸入與結果之傳輸
-- 以JSON傳輸.無法傳輸者有兩種:無法序列化(如`BigInt`、循環參照、`toJSON`拋錯),或序列化後消失(函數、類別、`Symbol`、`toJSON`回傳`undefined`者);皆使該次呼叫reject,輸入無法傳輸者不送出
+- 輸入與結果皆依`JSON.stringify`之規則以JSON傳輸,下列之值於收到時與給出時不同:
+
+| 給出之值 | 收到之值 |
+| --- | --- |
+| 物件內為`undefined`、函數、類別或`Symbol`之成員 | 沒有該鍵 |
+| 陣列內之`undefined`、函數、類別或`Symbol` | `null` |
+| `NaN`、`Infinity`、`-Infinity` | `null` |
+| `-0` | `0` |
+| `Date` | ISO 8601格式之字串;無效之日期為`null` |
+| `Map`、`Set`、`RegExp`、`Error` | `{}`(內容與錯誤訊息皆不傳,請先轉為一般物件、陣列或字串) |
+| 有`toJSON`之物件 | 其`toJSON`之回傳值 |
+
+- 只有整個值無法表示者該次呼叫才失敗:值本身為函數、類別、`Symbol`或其`toJSON`回傳`undefined`,或任何一層有`BigInt`、循環參照、拋錯之`toJSON`
+- 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`reject;結果無法傳輸者以`{ err: 'can not serialize output' }`reject
+- 輸入之任何一層有名為`__proto__`之鍵者(如以`JSON.parse`取得之物件),伺服端回HTTP 400而不執行函數,該次呼叫以`{ err: 'bad request' }`reject
 - 輸入為`undefined`與未給者以`null`傳輸;函數回傳`undefined`者,呼叫resolve為`undefined`
 - 自寫伺服端者:回覆為JSON物件,其`output`為結果,沒有正常完成者另帶`reject: true`;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`
 
@@ -352,7 +368,7 @@ await srv.close()
 
 取得函數名單失敗(含連線失敗)時每秒重試,沒有不再重試之情形,故建構所回傳之Promise不落定,至取得名單才完成;每次嘗試以同樣之值呼叫`opt.error`一次,回覆之形狀不符時其值為字串`'no funcs'`.失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.
 
-`opt.token`、`opt.url`無效者不重試,該Promise以`Error`reject;`opt.url`無效指不是非空字串、去頭尾空白後仍含空白或控制字元(須以百分比編碼)、帶使用者名稱或密碼、無法剖析(瀏覽器內之相對網址以頁面網址為基底,Node.js內則無法剖析),或協定不是http、https.無法剖析與協定不符者於首次連線時判定;全域`axios`之請求攔截器先拋錯者不判定網址,照一般之連線失敗重試.
+`opt.token`、`opt.url`無效者不重試,該Promise以`Error`reject;`opt.url`無效指不是非空字串、去頭尾空白後仍含空白、控制字元或格式字元(如零寬空格;須以百分比編碼)、帶使用者名稱或密碼、無法剖析(瀏覽器內之相對網址以頁面網址為基底,Node.js內則無法剖析),或協定不是http、https.無法剖析與協定不符者於首次連線時判定;全域`axios`之請求攔截器先拋錯者不判定網址,照一般之連線失敗重試.
 
 `opt.error`、`opt.reconn`拋錯者,不影響重試與其後之呼叫;該錯誤於下一輪事件迴圈原樣拋出,成為未捕捉之例外,Node.js預設會因此結束行程.要使行程續行,請於回呼內自行攔下,或以`process.on('uncaughtException')`處理.
 
@@ -366,6 +382,16 @@ await srv.close()
 - 回覆一律以JSON解讀,不受`axios.defaults.responseType`影響;`axios.defaults.transformResponse`與回應攔截器照常作用,改變回覆形狀(`{ output, reject }`)者會使本套件取不到函數名單
 - 瀏覽器內自行載入之`axios`須為1.5.0以上
 - 較大之請求被拒絕時,請求端可能只看到連線中斷,使用端得到`'can not connection'`
+
+## Upgrade notes: the clients that are counted, names and addresses (after 1.1.79)
+
+### Breaking changes
+
+| Item | Now | What to do |
+| --- | --- | --- |
+| `clients` of `opt.onClientChange` (server) | Running requests with the same `clientId` are one entry. Running requests without a `clientId` are one entry each, and `connId` tells them apart. When the connection of a request is gone, its entry is removed and `opt.onClientChange` is called at once; the function still runs to its end | Nothing for the client of this package, which always sends a `clientId`. Hand-written clients: send the same `clientId` with every request to be counted as one |
+| A function named `toJSON` (client) | The name is skipped, like `then`, and the other functions can be used. `a.toJSON` can be used | Give the function another name |
+| `opt.url` with a format character inside it, such as a zero width space (client) | The promise rejects with `Error('invalid opt.url: can not create a connection')` and nothing is sent, also for a relative url | Remove it, or percent-encode it |
 
 ## Upgrade notes: a warning when the function list can not be obtained (after 1.1.76)
 

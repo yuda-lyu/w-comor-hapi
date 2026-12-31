@@ -227,13 +227,16 @@ describe('WComorHapiClient guard', function() {
             }
         })
 
-        //去頭尾空白後沒有內容, 或仍含空白或控制字元者, 於建構時即拒: 網址之解析會默默移除定位與換行, 所連者即為另一個名稱
+        //去頭尾空白後沒有內容, 或仍含空白、控制字元或格式字元者, 於建構時即拒: 網址之解析會默默移除定位與換行、主機內之格式字元, 所連者即為另一個名稱
         let blanks = [
             ' ', '\t\r\n', '\u00a0\ufeff', 'not a url', 'http://a\0b/', 'http://127.0.0.1:9/api\0', 'http://127.0.\n0.1:9/api', 'ht\ttp://127.0.0.1:9/api', 'http://127.0.0.1:9/a\rpi',
             'http://127.0.0.1:9/a pi', 'http://127.0.0.1:9/api?q=a b', 'http://127.0.0.1:9/api#\u3000x', '/a\npi', '/a pi', 'a\tpi', '/api\u0085x', '/a\u2028pi', '\\\\127.0.0.1\n:9\\api', 'http://u:p@127.0.0.1 :9/api',
+
+            //看不見之格式字元: 主機、路徑、查詢, 絕對與相對, 頭尾(不屬頭尾空白)
+            ...['\u200b', '\u00ad', '\u2060', '\u200d', '\u202e'].flatMap((v) => [`http://127.0.0${v}.1:9/api`, `http://127.0.0.1:9/a${v}pi`, `http://127.0.0.1:9/api?q=a${v}`, `/a${v}pi`, `${v}api`]),
         ]
         for (let url of blanks) {
-            it(`${JSON.stringify(url)} is empty after trimming, or still has a blank or a control character: refused`, async function() {
+            it(`${JSON.stringify(url)} is empty after trimming, or still has a blank, a control or a format character: refused`, async function() {
                 await refusedUrl({ url }, 'invalid opt.url: can not create a connection')
             })
         }
@@ -818,6 +821,8 @@ describe('WComorHapiClient guard', function() {
             ['then is not offered, then.x and a.then are', ['then', 'then.x', 'a.then', 'ok'], [null, 'then.x', 'a.then', 'ok']],
             ['other spellings of then are not offered either', ['["then"]', '[then]', 'then.x', 'ok'], [null, null, 'then.x', 'ok']],
             ['only then', ['then'], [null]],
+            ['toJSON is not offered in any spelling, toJSON.x and a.toJSON are', ['toJSON', '["toJSON"]', 'toJSON.x', 'a.toJSON'], [null, null, 'toJSON.x', 'a.toJSON']],
+            ['only toJSON', ['toJSON'], [null]],
             ['only another spelling of then', ['["then"]'], [null]],
         ]
         for (let [title, names, runs] of nameRows) {
@@ -849,6 +854,22 @@ describe('WComorHapiClient guard', function() {
                 assert.equal(shapes.size, 1, [...shapes].join('\n')) //整個操作物件之形狀亦相同
             })
         }
+
+        it('JSON.stringify on the operation object sends nothing, also when the server has a function named toJSON', async function() {
+            let calls = 0
+            useAdapter((d) => {
+                if (d.func === 'getFuncs') {
+                    return list(['toJSON', 'a.b', 'ok'])
+                }
+                calls += 1
+                return { output: d.func }
+            })
+            let c = mkClient()
+            await until(() => c.state !== 'pending' || c.errs.length > 0)
+            assert.equal(JSON.stringify(c.value), '{"a":{}}')
+            await tick()
+            assert.equal(calls, 0)
+        })
 
         it('each level is a plain object whose properties can be replaced and removed', async function() {
             useAdapter((d) => (d.func === 'getFuncs' ? list(['a.b', 'user', 'user.group']) : { output: d.func }))
