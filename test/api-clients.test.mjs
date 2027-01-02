@@ -73,7 +73,7 @@ describe('api-clients: the response as the handler sees it', function() {
         })
         let out = { type: () => out, code: () => out, header: () => out, takeover: () => out }
         let h = { response: () => out, continue: 'continue' }
-        let req = { headers: {}, info: {}, raw: { req: { pipe: () => {} }, res }, payload: { func: 'f' }, route: { settings: { payload: { maxBytes: 1024, timeout: 1000 } } } }
+        let req = { headers: {}, info: {}, raw: { req: { pipe: () => {} }, res }, payload: Buffer.from('{"func":"f"}'), route: { settings: { payload: { maxBytes: 1024, timeout: 1000 } } } }
         assert.equal(await api.options.ext.onPreAuth.at(-1).method(req, h), 'continue') //驗證通過者才交處理函數
         await api.handler(req, h)
         return { sizes, runs }

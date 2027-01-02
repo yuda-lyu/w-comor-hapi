@@ -43,3 +43,8 @@
 | 2027-01-01 | 自有套件 | (處置,承接 #33) | 保留 `@hapi/inert` 於 `dependencies`,守門測試以附理由之名單放行:以外部伺服器供應靜態檔者可能靠本套件帶入 | 主控 2027-01-01 |
 | 2027-01-01 | 自有套件 | (處置,承接 #34) | 維持:名稱中間或末段之 `then`、`toJSON` 照常綁定,四套件一致;README 已寫明不可把該層物件交給 `await` 或 `JSON.stringify` | 主控 2027-01-01 |
 | 2027-01-01 | 全域技能 | (處置,承接 #35、#36) | 皆採,已寫入 role-coder-for-test(`references/stand-ins.md`)與 role-handler-for-schedule-session(配方 D) | 主控 2027-01-01 |
+| 2027-01-02 | 自有套件 | w-comor-core(`createServerKit`) | #37 驗證早於本體之傳輸方式須把驗證與執行分開,現須建兩份 kit(執行用者 `authenticate` 為 `null`).建議 `execute` 可指定[已驗證],只建一份 | `src/WComorHapiServer.mjs` 之兩處 `createServerKit`;`sgud/rule/rulebook.md` R39 |
+| 2027-01-02 | 自有套件 | w-comor-core(`createServerKit`) | #38 `changeClients(clients)` 之第 2 引數固定為使用端所給之 `opt`;本套件須帶入生效之 `port`、`apiName`、`routes`,故維持自寫.建議可另給第 2 引數 | `src/WComorHapiServer.mjs` 之 `onClientChange` 呼叫處 |
+| 2027-01-02 | 自有套件 | w-comor-hapi | #39 使用者端之錯誤已帶 `W_COMOR_*` 代碼,但伺服器回非 2xx 者之 HTTP 狀態碼不在錯誤內,使用端分不出 401 與 500.是否附帶待裁示 | `sgud/rule/rulebook_client.md` |
+| 2027-01-02 | 自有套件 | 處置 | #40 承接 #37、#38:記入 w-comor-core 之待辦,於該套件下次改版時評估(兩者皆為省去重複建立,不影響行為) | 主控排程 |
+| 2027-01-02 | 自有套件 | 處置 | #41 承接 #39:不附 HTTP 狀態碼.四套件之錯誤一致,伺服端之固定訊息(`can not authenticate token`、`internal server error` 等)已足以分辨 | 主控裁定 |

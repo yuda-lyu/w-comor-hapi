@@ -1,6 +1,5 @@
 import Hapi from '@hapi/hapi'
 //import Inert from '@hapi/inert' //提供靜態檔案
-import filter from 'lodash-es/filter.js'
 import get from 'lodash-es/get.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import isEqual from 'lodash-es/isEqual.js'
@@ -8,17 +7,17 @@ import each from 'lodash-es/each.js'
 import pickBy from 'lodash-es/pickBy.js'
 import isObject from 'lodash-es/isObject.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import getDiag from 'wsemi/src/getDiag.mjs'
 import pm2resolve from 'wsemi/src/pm2resolve.mjs'
-import pmTimeout from 'wsemi/src/pmTimeout.mjs'
-import cvErr from 'wsemi/src/cvErr.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
-import genClose from './util/genClose.mjs'
-import packResult from './util/packResult.mjs'
+import { SERVER_OPT_KEYS, MSG_TOO_MANY, readServerOpt, createServerKit, genClose } from 'w-comor-core/src/WComorCore.mjs'
+
+
+//keysOpt, 全部選項名, opt.debug為true時其餘之鍵另行提示
+let keysOpt = [...SERVER_OPT_KEYS, 'serverHapi', 'port', 'host', 'apiName', 'routes']
 
 
 //MAX_MESSAGE_BYTES, 單次請求本體之位元組上限之預設值(100MB)
@@ -38,26 +37,14 @@ let STATUS_ERRS = {
 }
 
 
-//isTimeout, 只用於選擇診斷標籤: 拒絕值可為任何值, 讀取拋錯者視為否, 不使該次請求失去回覆
-function isTimeout(err) {
+//isHapiServer, 是否為可掛入路由之hapi伺服器: 只查本套件所用之成員, 讀取拋錯者為否
+function isHapiServer(v) {
     try {
-        return get(err, 'code') === 'TIMEOUT'
+        return isfun(v.route) && isfun(v.ext)
     }
-    catch (e) {
+    catch (err) {
         return false
     }
-}
-
-
-//sendReply, 回覆之唯一出口: 鍵只有output(undefined時不帶)與reject(只在失敗時為true), 不以請求內容為底; 無法傳輸者(含經序列化後消失者)由packResult改以序列化失敗回覆
-function sendReply(h, output, reject = false, status = 200) {
-    return h.response(packResult(undefined, { output, reject })).type('application/json').code(status)
-}
-
-
-//sendDeny, 驗證不通過之回覆, HTTP規定401須帶WWW-Authenticate
-function sendDeny(h) {
-    return sendReply(h, { err: 'can not authenticate token' }, true, 401).header('www-authenticate', 'Bearer')
 }
 
 
@@ -216,30 +203,32 @@ function wrapHandler(o) {
 /**
  * 建立http API伺服器
  *
- * 讀取opt時不複製opt(外部傳入之hapi伺服器實例不能深拷貝)、不寫回opt，只讀opt之自有屬性，每鍵只讀一次(給了opt.onClientChange時，另淺層複製一次opt以傳給該函數)。選配之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)；port、host、serverHapi、authenticate、filterFuncs與routes內各路由之gate給了而無效(或未寫gate)即拒，因其取預設會綁到非預期之位址，或變成不驗證、不過濾；opt本身須為一般物件(undefined與null視為未給)。無效者以固定訊息reject所回傳之Promise，不同步拋錯，此時不綁埠、不掛路由。
+ * 讀取opt時不複製opt(外部傳入之hapi伺服器實例不能深拷貝)、不寫回opt，只讀opt之自有屬性，每鍵只讀一次(未宣告之鍵只於給了opt.onClientChange時讀取，以傳給該函數)。選配之鍵給了而無效時視為未給並取預設(opt.debug為true時另輸出警告)；port、host、serverHapi、authenticate、filterFuncs、getUserIdByToken與routes內各路由之gate給了而無效(或未寫gate)即拒，因其取預設會綁到非預期之位址，或變成不驗證、不過濾；opt本身須為一般物件(undefined與null視為未給)。無效者以固定訊息reject所回傳之Promise，不同步拋錯，此時不綁埠、不掛路由。
  *
  * 驗證：token由標頭Authorization: Bearer <encodeURIComponent(token)>取得，沒有標頭或格式不符者token為空字串，無法還原者一律不通過。驗證於讀取、解壓、解析請求本體之前完成；不通過者回HTTP 401。請求本體只收application/json(沒有content-type之請求視為JSON)，並以opt.maxMessageBytes限制大小(對解壓後計算)，已通過驗證而宣告之大小超過上限者，收下並丟棄剩餘本體至多60秒再回HTTP 413。
  *
  * 回覆：一律為JSON，鍵只有output與reject，不含請求之任何內容。函數正常完成時為{ output }(回傳undefined時不帶output)；凡函數沒有正常完成者一律帶reject: true，使用者端據此以該output reject：
  * 驗證不通過為HTTP 401與output為{ err: 'can not authenticate token' }；
- * 請求本體之後還有不合語法之內容者，回HTTP 400而服務照常；其餘為HTTP 200：找不到函數或該token不可用為{ err: 'can not find function' }，opt.filterFuncs失敗為{ err: 'can not filter functions' }，請求本文不是JSON物件為{ err: 'invalid request: must be a JSON object' }(任何一層有名為__proto__之鍵者為HTTP 400與'bad request')，函數之回傳值無法經JSON傳輸(經序列化後消失者：函數、Symbol、toJSON回傳undefined者；或無法序列化者：BigInt、循環參照、toJSON拋錯)為{ err: 'can not serialize output' }，函數自身拋錯或reject為wsemi cvErr之結果{ err, name, code }(err恆為非空字串；name、code僅於拋出值為錯誤時可能有；不含stack與cause；憑證會先遮蔽)；
+ * 請求本體不是JSON物件(含無法解析者)為HTTP 400與{ err: 'invalid request: must be a JSON object' }；請求本體之後還有不合語法之內容者，回HTTP 400而服務照常；其餘為HTTP 200：找不到函數或該token不可用為{ err: 'can not find function' }，opt.filterFuncs失敗為{ err: 'can not filter functions' }，opt.getUserIdByToken取不到呼叫者為{ err: 'can not identify user' }(函數不執行)，請求本體之元素數超過opt.maxNodes為{ err: 'too many elements in message' }(不解析、不執行，留一筆診斷)，函數之回傳值無法經JSON傳輸(經序列化後消失者：函數、Symbol、toJSON回傳undefined者；或無法序列化者：BigInt、循環參照、toJSON拋錯)為{ err: 'can not serialize output' }，函數自身拋錯或reject為wsemi cvErr之結果{ err, name, code }(err恆為非空字串；name、code僅於拋出值為錯誤時可能有；不含stack與cause；憑證會先遮蔽)；
  * 伺服器自己之錯誤保留HTTP狀態碼，output為{ err }之固定訊息：'bad request'、'request timeout'、'payload too large'、'unsupported media type'、'internal server error'；close()之後掛於外部伺服器之路由回HTTP 503與{ err: 'server is closed' }。
  * 例外：外部伺服器自己之onRequest、onPreResponse擴充拋錯或中止者，回覆為該伺服器所給之形狀。
  *
- * 診斷：未設驗證與opt.funcs含保留名稱getFuncs之提示(於啟動時各輸出一次)、檢查函數之失敗、opt.onClientChange之失敗，以及處理請求時未料之拋錯，皆以(label, { fn, reason, errType, errCode }, err)交opt.funLog，未給函數則以console.warn輸出前兩個引數(opt.logDetail為true時第2引數改為遮蔽憑證後之錯誤)，不受opt.debug影響，不拋出亦不影響請求。label為固定詞彙，reason為'noAuthenticate'、'reservedName'、'authenticate'、'filterFuncs'、'onClientChange'或'execFunction'，errCode只在wsemi允許之代碼時才有；第1、2引數不含錯誤訊息文字，第3引數為遮蔽憑證後之錯誤，含錯誤訊息文字。opt之鍵無效之警告則以(msg, { fn, reason, key })交同一opt.funLog，兩種形狀並存。
+ * 診斷：未設驗證與opt.funcs含保留名稱getFuncs之提示(於啟動時各輸出一次)、檢查函數之失敗、opt.onClientChange之失敗，以及處理請求時未料之拋錯，皆以(label, { fn, reason, errType, errCode }, err)交opt.funLog，未給函數則以console.warn輸出前兩個引數(opt.logDetail為true時第2引數改為遮蔽憑證後之錯誤)，不受opt.debug影響，不拋出亦不影響請求。label為固定詞彙，reason為'noAuthenticate'、'reservedName'、'authenticate'、'filterFuncs'、'getUserIdByToken'、'onClientChange'或'execFunction'，label含「(timeout)」者只用於逾opt.checkTimeoutMs，errCode只在wsemi允許之代碼時才有；第1、2引數不含錯誤訊息文字，第3引數為遮蔽憑證後之錯誤，含錯誤訊息文字。opt之鍵無效之警告則以(msg, { fn, reason, key })交同一opt.funLog，兩種形狀並存。
  *
  * @param {Object} opt 輸入設定參數物件
- * @param {Object} [opt.serverHapi=null] 輸入hapi伺服器物件，若提供，本服務於建構當下將api加入該伺服器之route，此時不另行建立伺服器，也不使用opt.routes(自訂路由由該伺服器自理)，opt.port與opt.host仍檢查但不使用。使用外部hapi伺服器時，需開啟跨域功能(自訂允許標頭清單者須含Authorization)，或是使用nginx反向代理轉入api請求。該伺服器以routes.ext設之全路由擴充照常生效：其onPreAuth先於本套件之驗證執行，onPreResponse於本套件轉換錯誤之後執行；以server.rules給之ext.onPreAuth、ext.onPreResponse對本套件之路由不生效，把關請改用routes.ext或server.ext。本套件之路由發生伺服器端錯誤時，該伺服器不發出request之錯誤事件，請由opt.funLog取得(reason為'execFunction')。該伺服器之routes.payload設output為'stream'或parse為false者，本服務不可用。給了而無route函數者以invalid opt.serverHapi: must be a hapi server拒絕，假值視為未給，預設null
+ * @param {Object} [opt.serverHapi=null] 輸入hapi伺服器物件，若提供，本服務於建構當下將api加入該伺服器之route，此時不另行建立伺服器，也不使用opt.routes(自訂路由由該伺服器自理)，opt.port與opt.host仍檢查但不使用。使用外部hapi伺服器時，需開啟跨域功能(自訂允許標頭清單者須含Authorization)，或是使用nginx反向代理轉入api請求。該伺服器以routes.ext設之全路由擴充照常生效：其onPreAuth先於本套件之驗證執行，onPreResponse於本套件轉換錯誤之後執行；以server.rules給之ext.onPreAuth、ext.onPreResponse對本套件之路由不生效，把關請改用routes.ext或server.ext。本套件之路由發生伺服器端錯誤時，該伺服器不發出request之錯誤事件，請由opt.funLog取得(reason為'execFunction')。該伺服器之routes.payload設output為'stream'或'file'者，本服務不可用。本套件之路由只收下並解壓請求本體，於處理時才解析，故該伺服器之擴充(onPostAuth起)與routes.validate.payload於此路由所見之req.payload為Buffer。給了而無route、ext函數者與讀取其成員即拋錯者以invalid opt.serverHapi: must be a hapi server拒絕，假值視為未給，預設null
  * @param {Integer} [opt.port=8080] 輸入http API伺服器所在port，須為0至65535之整數(整數字串亦可)，0代表由系統配發(實際埠取自回傳之port)，給了而無效者拒絕(不改用預設)，預設8080
  * @param {String} [opt.host=null] 輸入http API伺服器綁定之位址，須為非空字串，給了而無效者拒絕，只供本機使用者應設'127.0.0.1'，預設null代表綁定全部介面
  * @param {String} [opt.apiName='api'] 輸入http API伺服器網址的api名稱，需為非空字串，預設'api'
  * @param {Function} [opt.authenticate=null] 輸入使用者身份認證函數，函數會傳入token，可直接回傳值或回傳Promise，結果恰為true才通過，其他任何值(含1、'true'、使用者物件)皆不通過。要表達不通過請回false；拋錯、reject、逾opt.checkTimeoutMs未完成，以及結果不是布林，亦為不通過，但代表檢查本身失敗而會留診斷紀錄。給了而非函數者以invalid opt.authenticate: must be a function拒絕，預設null代表不驗證，任何能連線者皆可使用，啟動時會輸出一次提示
- * @param {Integer} [opt.checkTimeoutMs=10000] 輸入opt.authenticate與opt.filterFuncs各別之時限毫秒數，須為1至2147483647之整數(整數字串亦可)。同步函數執行中無法中斷，時限對其無效；逾時之非同步函數仍會在背景跑完，其結果捨棄。預設10000
+ * @param {Function} [opt.getUserIdByToken=null] 輸入由token取得使用者識別碼之函數，函數會傳入token，回傳非空字串或其Promise。於opt.authenticate與opt.filterFuncs通過之後、執行函數之前，每次呼叫各執行一次，不快取，取得函數名單時不執行。取得者函數以第2引數{ userId }收到，每次為新物件，不含token，使用者端於input自報者不影響之；結果不是非空字串、拋錯、reject或逾opt.checkTimeoutMs未完成者，函數不執行，該次呼叫以固定訊息'can not identify user'拒絕並留一筆診斷紀錄。本項只回答「是誰」，能動哪些資料仍由各函數自行判定。未給opt.authenticate者亦可使用(未設驗證之提示照常)。給了而非函數者以invalid opt.getUserIdByToken: must be a function拒絕，預設null代表函數只收到input
+ * @param {Integer} [opt.checkTimeoutMs=10000] 輸入opt.authenticate、opt.filterFuncs與opt.getUserIdByToken各別之時限毫秒數，須為1至2147483647之整數(整數字串亦可)。同步函數執行中無法中斷，時限對其無效；逾時之非同步函數仍會在背景跑完，其結果捨棄。預設10000
  * @param {Function} [opt.filterFuncs=null] 輸入依token過濾可用函數名稱之函數，函數會傳入token與全部函數名稱陣列之複本，回傳為可用函數名稱之陣列(或其Promise)，非函數名稱之元素會被略過。每次getFuncs與每次呼叫(含不存在之函數)皆依該次之token執行，結果只對該token有效；拋錯、reject、逾opt.checkTimeoutMs未完成，或結果不是陣列者，該次請求以固定訊息拒絕並留診斷紀錄。給了而非函數者以invalid opt.filterFuncs: must be a function拒絕，預設null代表全部函數皆可用
  * @param {Function} [opt.onClientChange=null] 輸入使用者連線變更時之監聽函數，函數會傳入(clients, opt)，clients為本套件之api路由上處理中之請求之陣列之複本(不含opt.routes與外部伺服器之其他路由)，同一clientId者計為一筆，沒有clientId者每個請求各計一筆而以connId區分，連線中斷者即移除並通知，不等其函數完成(該函數照常執行到完成)，元素為{ clientId, connId, data: { headers, info } }(clientId非字串者為''，headers不含authorization，info為hapi請求資訊(remoteAddress等)之純資料複本，不含請求物件)，opt為生效設定之淺層複本(含預設後之apiName、routes，與實際監聽之port；使用外部伺服器時port為設定值)。只計入已通過驗證且本文為JSON物件之請求。其拋錯或回傳被拒絕之Promise時不影響請求，改交診斷，預設null
- * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，須為一般物件，各key為函數名稱，對應value為函數本體，非函數之成員不開放，類別實例、陣列等非一般物件視為未給，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)以invalid opt.funcs: must be a readable object拒絕。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常。各函數只收到使用者端給之單一物件input，回傳值或Promise，可通過resolve與reject回傳結果，函數內之this為含全部成員之物件(opt.funcs於建立時之淺層複本)。名單與各函數於建立時取一次，其後增加、刪除或改寫opt.funcs之成員者不影響本服務。函數不知道呼叫者是誰，input內自報之身分不可當成授權依據；opt.filterFuncs限制的是能呼叫哪些函數，不是能動哪些資料。使用者端以路徑解讀名稱(a.b與a["b"]同指一處，只提供其一)，一個名稱可為另一名稱之前段(如user與user.group)，與次序無關，惟下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，以及任一段為__proto__、constructor或prototype者，使用者端不提供。名稱勿取為then(含["then"]等同一路徑之寫法)：使用者端之操作物件由Promise交出，有名為then之函數會被當成Promise而永不落定，故使用者端不提供該名稱，預設{}
+ * @param {Object} [opt.funcs={}] 輸入伺服器端供使用者端呼叫之函數物件，須為一般物件，各key為函數名稱，對應value為函數本體，非函數之成員不開放，類別實例、陣列等非一般物件視為未給，無法讀取者(讀取opt.funcs或其成員即拋錯、已撤銷之Proxy)以invalid opt.funcs: must be a readable object拒絕。名稱getFuncs為保留名稱(使用者端以此取得函數名單)，不列入名單，有此函數者於啟動時提示一次，不受opt.debug影響，其餘函數照常。名稱為空字串者不列入。各函數收到使用者端給之單一物件input，給了opt.getUserIdByToken者另收到第2引數{ userId }，回傳值或Promise，可通過resolve與reject回傳結果，函數內之this為所給之opt.funcs。名單與各函數於建立時取一次，其後增加、刪除或改寫opt.funcs之成員者不影響本服務。input內自報之身分不可當成授權依據，要知道呼叫者是誰須給opt.getUserIdByToken；opt.filterFuncs限制的是能呼叫哪些函數，不是能動哪些資料。使用者端以路徑解讀名稱(a.b與a["b"]同指一處，只提供其一)，一個名稱可為另一名稱之前段(如user與user.group)，與次序無關，惟下層名稱與函數本身之屬性同名者(如有user時之user.name、user.length)，以及任一段為__proto__、constructor或prototype者，使用者端不提供。名稱勿取為then或toJSON(含["then"]、["toJSON"]等同一路徑之寫法)，使用者端不提供：使用者端之操作物件由Promise交出，有名為then之函數會被當成Promise而永不落定；有名為toJSON之函數者，以JSON.stringify處理該物件即送出一次呼叫。then.x、toJSON.x、a.then、a.toJSON不受限，預設{}
  * @param {Array} [opt.routes=[]] 輸入伺服器額外掛載routes陣列，各元素為hapi之路由設定物件，並須以gate寫明誰能使用：'public'為任何人可用，'login'為須通過與api相同之驗證(不通過者之回覆亦相同)。缺少gate或為其他值者不能啟動，錯誤訊息一次列出全部不合之路由。gate為'login'者其options須為一般物件，不可帶ext.onPreAuth，亦不可用舊鍵config。沒有[須某權限]之類別，須某權限者由該路由之處理函數自行判斷。處理函數交出之串流開啟或關閉失敗時，服務照常，預設[]
  * @param {Integer} [opt.maxMessageBytes=104857600] 輸入單次請求本體之位元組上限，對解壓後計算，須為1至2147483647之整數(整數字串亦可)，超過者回HTTP 413。只適用於本套件之api路由，opt.routes之各路由由其options.payload設定。預設104857600(100MB)
+ * @param {Integer} [opt.maxNodes=5000000] 輸入單次請求本體之元素數上限，元素數為字串以外之「{」「[」「,」之個數(呼叫本身占3個)，須為正整數(整數字串亦可)，超過者不解析、不執行，該次呼叫以'too many elements in message'拒絕，其他呼叫不受影響。只適用於本套件之api路由。未給或給了而無效者取預設5000000
  * @param {Boolean} [opt.debug=false] 輸入是否於選配之鍵給了而無效，或給了未宣告之鍵時輸出警告，debug、funLog、logDetail三鍵本身無效者除外(取預設而不警告)，每個行程對同一選項各一次，須恰為true才生效，預設false
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時，console之診斷是否改輸出遮蔽憑證後之錯誤(含錯誤訊息文字)，須恰為true才生效，預設false
  * @param {Function} [opt.funLog=null] 輸入警告與診斷之輸出函數，引數之兩種形狀見上，其拋錯與回傳之rejection皆忽略，未給則用console.warn，預設null
@@ -349,9 +338,7 @@ function WComorHapiServer(opt) {
 
 
         //rd, 讀取opt, 不複製opt(外部傳入之hapi伺服器實例不能深拷貝), 不寫回opt
-        let rd = getOptReader(tag, opt, {
-            known: ['serverHapi', 'port', 'host', 'apiName', 'authenticate', 'checkTimeoutMs', 'filterFuncs', 'onClientChange', 'funcs', 'routes', 'maxMessageBytes', 'debug', 'logDetail', 'funLog'],
-        })
+        let rd = getOptReader(tag, opt, { known: keysOpt })
 
 
         //port, host, 給了而無效即拒(綁定位址為安全相關, 不取預設); 使用外部伺服器時仍檢查, 只是不使用
@@ -359,79 +346,51 @@ function WComorHapiServer(opt) {
         let host = rd.strict('host', null, isestr, 'a non-empty string')
 
 
-        //serverHapi, 外部hapi伺服器, 保留參照; 給了而無route、ext函數者即拒(取預設會改為自行建立伺服器而綁埠), 假值(false等)視為未給
-        let serverHapi = rd.read('serverHapi') || null
-        if (serverHapi !== null) {
-            let b = false
-            try {
-                b = isfun(serverHapi.route) && isfun(serverHapi.ext)
-            }
-            catch (err) {
-                //讀取拋錯視為不可用
-            }
-            if (!b) {
-                throw new Error('invalid opt.serverHapi: must be a hapi server')
-            }
-        }
+        //serverHapi, 外部hapi伺服器, 保留參照; 給了而無route、ext函數者與讀取即拋錯者即拒(取預設會改為自行建立伺服器而綁埠), 假值(false等)視為未給
+        let serverHapi = rd.strict('serverHapi', null, (v) => !v || isHapiServer(v), 'a hapi server') || null
 
 
-        //apiName, routes, maxMessageBytes
+        //apiName, routes
         let apiName = rd('apiName', 'api', isestr, 'a non-empty string', '\'api\'')
         let routes = rd('routes', [], isarr, 'an array', '[]')
-        let maxMessageBytes = rd.int('maxMessageBytes', MAX_MESSAGE_BYTES, { min: 1, max: 2147483647 }, 'an integer from 1 to 2147483647')
 
 
-        //authenticate, filterFuncs, 安全相關(驗證與可用函數之把關), 給了而非函數即拒(取預設會變成不驗證、不過濾而fail-open); onClientChange, 非函數視為未給
-        let fnAuthenticate = rd.strict('authenticate', null, isfun, 'a function')
-        let fnFilter = rd.strict('filterFuncs', null, isfun, 'a function')
-        let checkTimeoutMs = rd.int('checkTimeoutMs', 10000, { use: 'timer', min: 1 }, 'an integer from 1 to 2147483647')
-        let fnOnClientChange = rd('onClientChange', null, isfun, 'a function', 'none')
+        //so, 各傳輸共用之選項
+        let so = readServerOpt(rd, { maxMessageBytes: MAX_MESSAGE_BYTES })
 
 
-        //diag, 診斷之唯一出口: opt.funLog為函數則交之, 否則console.warn, 不以debug為條件, 永不拋錯; 不把opt直接交給getDiag, 因其會讀到繼承鍵
-        let diag = getDiag({ funLog: rd.read('funLog'), logDetail: rd.read('logDetail') }, { safeKeys: ['fn', 'reason'] })
+        //驗證於讀取請求本體之前即執行(見genGuard), 執行請求者另以不驗證者建立, 使每次請求之opt.authenticate只呼叫一次; 提示亦只由前者輸出
+        let { notices, verify, report } = createServerKit({ tag, opt, ...so })
+        let { parseRequest, execute, packReply } = createServerKit({ tag, opt, ...so, authenticate: null })
 
 
-        //report, 回報執行期失敗
-        function report(reason, what, err) {
-            diag(`[${tag}] ${what} failed`, { fn: tag, reason, ...diag.brief(err) }, () => err, 'warn')
+        //sendReply, 回覆之唯一出口: 鍵只有output(undefined時不帶)與reject(只在失敗時為true), 不以請求內容為底; 無法傳輸者(含經序列化後消失者)由packReply改以序列化失敗回覆
+        function sendReply(h, reply, status = 200) {
+            return h.response(packReply(undefined, reply)).type('application/json').code(status)
         }
 
 
-        //fo, opt.funcs於建立時之淺層複本, 含非函數之成員, 為各函數內之this
-        //給了而讀不到者(讀取即拋錯, 或取其原型即拋錯如已撤銷之Proxy)拒絕, 其餘非一般物件者視為未給
-        rd.strict('funcs', null, (v) => Object.getPrototypeOf(v) !== undefined, 'a readable object')
-        let fo = {}
-        try {
-            fo = Object.assign({}, rd('funcs', {}, isPlainObj, 'a plain object', '{}'))
-        }
-        catch (err) {
-            throw new Error('invalid opt.funcs: must be a readable object')
+        //sendFail, 以固定訊息表示失敗之回覆
+        function sendFail(h, err, status) {
+            return sendReply(h, { output: { err }, reject: true }, status)
         }
 
 
-        //fns, 開放之函數(名稱對應函數本體), 只含值為函數者; 名單與函數本體皆於建立時一次取妥, 其後增刪改opt.funcs或this之成員皆不影響已建立之服務
-        let fns = new Map(Object.entries(fo).filter((v) => isfun(v[1])))
-
-
-        //hasReserved, getFuncs為使用者端取得函數名單所用之保留名稱, 同名之函數無法被呼叫, 故不列入名單並於啟動時提示
-        let hasReserved = fns.delete('getFuncs')
-
-
-        //funcs, 全部可用函數名稱, 依opt.funcs之次序, 其後不再改動(各token可用之函數另由getAllowedFuncs依token取得); 空字串不能作為呼叫之名稱, filterFuncs所給者亦不採
-        let funcs = Array.from(fns.keys())
-        fns.delete('')
+        //sendDeny, 驗證不通過之回覆, HTTP規定401須帶WWW-Authenticate
+        function sendDeny(h) {
+            return sendFail(h, 'can not authenticate token', 401).header('www-authenticate', 'Bearer')
+        }
 
 
         //routesMount, 額外掛載之路由, 使用外部伺服器時不用、不檢
         let routesMount = serverHapi === null ? readRoutes(routes) : []
 
 
-        //optView, 傳給onClientChange之opt: 呼叫端opt之淺層複本並帶入生效之apiName、routes(不改呼叫端opt), 僅在有onClientChange時才複製, opt含拋錯之存取器(getter)時不複製其他鍵
+        //optView, 傳給onClientChange之opt: 呼叫端opt之淺層複本並帶入生效之apiName、routes(不改呼叫端opt), 僅在有onClientChange時才複製
         let optView = {}
-        if (isfun(fnOnClientChange) && rd.opt === 'object') {
+        if (so.onClientChange !== null) {
             try {
-                optView = Object.assign({}, opt)
+                optView = { ...rd.rest() }
             }
             catch (err) {
                 //opt含拋錯之存取器(getter)時, optView維持{}, 不複製其他鍵
@@ -441,91 +400,9 @@ function WComorHapiServer(opt) {
         optView.routes = routes
 
 
-        //callCheck, 呼叫使用方之檢查函數: 同步拋錯、reject、逾時皆轉為{ state, msg }, 只會resolve
-        function callCheck(fn, ...args) {
-            return pm2resolve((...a) => pmTimeout(Promise.resolve(fn(...a)), checkTimeoutMs))(...args)
-        }
-
-
-        //authenticate, 結果恰為true才通過; 不通過之原因只記在伺服端, 對外看不出是哪一種
-        async function authenticate(token) {
-            if (fnAuthenticate === null) {
-                return true
-            }
-            let r = await callCheck(fnAuthenticate, token)
-            if (r.state !== 'success') {
-                report('authenticate', isTimeout(r.msg) ? 'authenticate (timeout)' : 'authenticate', r.msg)
-                return false
-            }
-            if (r.msg !== true && r.msg !== false) {
-                report('authenticate', 'authenticate (result is not a boolean)', new Error('invalid authenticate result: must be true or false'))
-            }
-            return r.msg === true
-        }
-
-
-        //getAllowedFuncs, 依token取得該token可用之函數名稱, 只會resolve, 取不到者(拋錯、reject、逾時、非陣列)回null而原因只交report; 過濾結果只對該token有效, 傳入filterFuncs者為複本故其就地修改不影響共用之funcs
-        async function getAllowedFuncs(token) {
-            if (fnFilter === null) {
-                return funcs
-            }
-            let r = await callCheck(fnFilter, token, funcs.slice())
-            if (r.state !== 'success') {
-                report('filterFuncs', isTimeout(r.msg) ? 'filterFuncs (timeout)' : 'filterFuncs', r.msg)
-                return null
-            }
-            if (!isarr(r.msg)) {
-                report('filterFuncs', 'filterFuncs (result is not an array)', new Error('invalid filterFuncs result: must be an array'))
-                return null
-            }
-            try {
-
-                //與開放之函數取交集, 次序與重複照其結果; 用lodash之filter, 不呼叫該陣列自身之方法(可能被改寫或移除)
-                return filter(r.msg, (v) => fns.has(v))
-
-            }
-            catch (err) {
-                //讀取其元素即拋錯
-                report('filterFuncs', 'filterFuncs', err)
-                return null
-            }
-        }
-
-
-        //execFunction, 執行請求, 回傳{ output, reject }: 先取得該token可用之函數名單, 再判定函數名稱, 最後執行
-        async function execFunction(token, data) {
-
-            //allows
-            let allows = await getAllowedFuncs(token)
-            if (allows === null) {
-                return { output: { err: 'can not filter functions' }, reject: true }
-            }
-
-            //getFuncs
-            let func = get(data, 'func')
-            if (func === 'getFuncs') {
-                return { output: { sys: 'sys', funcs: allows } }
-            }
-
-            //check, 須為opt.funcs之函數名稱且為該token可用者
-            if (!(isestr(func) && fns.has(func) && allows.includes(func))) {
-                return { output: { err: 'can not find function' }, reject: true }
-            }
-
-            //call func in opt.funcs, 函數自身之拋錯或reject屬結果內容, 照舊回給使用者端
-            try {
-                return { output: await Reflect.apply(fns.get(func), fo, [get(data, 'input')]) }
-            }
-            catch (err) {
-                return { output: cvErr(err), reject: true }
-            }
-
-        }
-
-
         //changeConns
         function changeConns() {
-            if (!isfun(fnOnClientChange)) {
+            if (so.onClientChange === null) {
                 return
             }
 
@@ -537,15 +414,15 @@ function WComorHapiServer(opt) {
             clients = clientsNew
 
             //onClientChange為使用端函數, 傳入複本使其改動不影響內部; 其拋錯或回傳之rejection不得影響請求(也不得成為unhandled rejection), 失敗交report回報
-            try {
-                let view = { ...optView, port: server === null ? port : server.info.port }
-                Promise.resolve(fnOnClientChange(clients.slice(), view)).catch(function(err) {
-                    report('onClientChange', 'onClientChange', err)
+            //async函數使回傳只有then之物件者亦等得其結果(pm2resolve將其視為一般值)
+            pm2resolve(async function() {
+                return so.onClientChange(clients.slice(), { ...optView, port: server === null ? port : server.info.port })
+            })()
+                .then(function(r) {
+                    if (r.state !== 'success') {
+                        report('onClientChange', 'onClientChange', r.msg)
+                    }
                 })
-            }
-            catch (err) {
-                report('onClientChange', 'onClientChange', err)
-            }
 
         }
 
@@ -578,12 +455,12 @@ function WComorHapiServer(opt) {
 
                 //check, 已關閉
                 if (closed) {
-                    return sendReply(h, { err: 'server is closed' }, true, 503).takeover()
+                    return sendFail(h, 'server is closed', 503).takeover()
                 }
 
                 //check, 驗證
                 let token = getToken(req)
-                if (token === null || !(await authenticate(token))) {
+                if (token === null || (await verify(token)) !== 'pass') {
                     return sendDeny(h).takeover()
                 }
 
@@ -612,7 +489,7 @@ function WComorHapiServer(opt) {
                 report('execFunction', 'execFunction', r)
                 err = 'internal server error'
             }
-            let res = sendReply(h, { err }, true, status)
+            let res = sendFail(h, err, status)
             each(Object.entries(r.output.headers), function([k, v]) {
                 if (k.toLowerCase() !== 'content-type') { //回覆一律為JSON
                     res.header(k, v)
@@ -628,13 +505,25 @@ function WComorHapiServer(opt) {
         }
 
 
+        //readBody, 解析請求本體: hapi只收下並解壓(見下方parse), 所給者為Buffer; 不能轉為文字者(如外部伺服器之擴充改掉者、逾字串長度上限者)視為無法解析
+        function readBody(payload) {
+            try {
+                return parseRequest(payload.toString('utf8'))
+            }
+            catch (err) {
+                return { state: 'invalid' }
+            }
+        }
+
+
         //api
         let api = {
             path: '/' + apiName,
             method: 'POST',
             options: {
                 payload: {
-                    maxBytes: maxMessageBytes,
+                    parse: 'gunzip', //只解壓而不解析, 使元素數於解析之前判定
+                    maxBytes: so.maxMessageBytes,
                     timeout: 3 * 60 * 1000, //3分鐘, 注意payload timeout必須小於socket timeout
                     allow: 'application/json',
                 },
@@ -656,9 +545,12 @@ function WComorHapiServer(opt) {
                 ps.clearBodyTimer()
 
                 //check
-                let data = req.payload
-                if (!isPlainObj(data)) {
-                    return sendReply(h, { err: 'invalid request: must be a JSON object' }, true)
+                let { state, data } = readBody(req.payload)
+                if (state === 'tooMany') {
+                    return sendFail(h, MSG_TOO_MANY)
+                }
+                if (state !== 'ok') {
+                    return sendFail(h, 'invalid request: must be a JSON object', 400)
                 }
 
                 //headers, 剔除authorization, 使token不進入onClientChange與使用方之紀錄
@@ -690,26 +582,14 @@ function WComorHapiServer(opt) {
                     changeConns()
                 }
 
-                //execFunction, 使用者端離開後函數仍執行到完成
+                //execute, token取自標頭而不取本體所帶者; 使用者端離開後函數仍執行到完成
                 try {
-                    let { output, reject } = await execFunction(ps.token, data)
-                    return sendReply(h, output, reject)
+                    return sendReply(h, await execute({ ...data, token: ps.token }))
                 }
                 finally {
                     leave()
                 }
             },
-        }
-
-
-        //hint, 未設驗證與opt.funcs含保留名稱之提示, 於全部選項檢查通過之後、開始監聽或掛入外部伺服器之前各輸出一次
-        function hint() {
-            if (fnAuthenticate === null) {
-                diag(`[${tag}] no verification is set, anyone who can connect can use this service; set opt.authenticate to require it`, { fn: tag, reason: 'noAuthenticate' }, undefined, 'warn')
-            }
-            if (hasReserved) {
-                diag(`[${tag}] opt.funcs.getFuncs is ignored, getFuncs is a reserved name`, { fn: tag, reason: 'reservedName' }, undefined, 'warn')
-            }
         }
 
 
@@ -724,13 +604,13 @@ function WComorHapiServer(opt) {
 
         //refuseNoPath, 請求目標不含路徑者(path為空字串)不屬任何路由, 回400而不交給hapi查路由; 其餘一律放行, 故外部伺服器之其他路由不受影響
         function refuseNoPath(req, h) {
-            return isestr(req.path) ? h.continue : sendReply(h, { err: 'bad request' }, true, 400).takeover()
+            return isestr(req.path) ? h.continue : sendFail(h, 'bad request', 400).takeover()
         }
 
 
-        //serverHapi
+        //serverHapi, 提示於全部選項檢查通過之後、掛入外部伺服器或開始監聽之前輸出
         if (serverHapi !== null) {
-            hint()
+            notices()
             serverHapi.route(api)
             serverHapi.ext('onRequest', refuseNoPath)
             return { port: null, close }
@@ -787,7 +667,7 @@ function WComorHapiServer(opt) {
         })
 
         //start
-        hint()
+        notices()
         await server.start()
 
         console.log(`Server running at: ${server.info.uri}`)

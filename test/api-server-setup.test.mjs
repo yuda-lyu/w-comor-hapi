@@ -64,7 +64,7 @@ describe('WComorHapiServer onClientChange with a request info that is not from h
         let h = { continue: Symbol('continue'), response: () => res }
         let headers = { authorization: 'Bearer SECRET-TOKEN' }
         let info = { remoteAddress: '192.0.2.1', remotePort: 5, id: null, _request: { headers }, list: [headers], f: () => headers }
-        let req = { headers, info, raw: { req: { pipe: (dest) => dest } }, payload: { func: 'ok' }, route: { settings: { payload: {} } } }
+        let req = { headers, info, raw: { req: { pipe: (dest) => dest } }, payload: Buffer.from('{"func":"ok"}'), route: { settings: { payload: {} } } }
         assert.equal(await api.options.ext.onPreAuth.at(-1).method(req, h), h.continue)
         await api.handler(req, h)
         assert.deepEqual(got.map((v) => v.length), [1, 0])
@@ -317,7 +317,7 @@ for (let mode of MODES) {
                 await withBoot(mode, opt, async function(u) {
                     await call(u, 'ok', undefined, 'no') //被拒
                     let r = await send(u, { headers: { 'content-type': 'application/json', ...bearer('tk') }, body: '[1]' })
-                    assert.equal(r.status, 200)
+                    assert.equal(r.status, 400)
                     await tick()
                     assert.deepEqual(ids, [])
                     for (let clientId of [undefined, 5, { a: 1 }, '']) {

@@ -3,7 +3,7 @@ import { mock } from 'node:test'
 import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { tick } from './tools/hapiHelper.mjs'
+import { DISCONNECTED, remoteErr, errOf, tick } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -249,7 +249,7 @@ describe('WComorHapiClient', function() {
             ['no output', {}],
         ]
         for (let [title, ans] of badAnswers) {
-            it(`${title} is not bound: error callback gets 'no funcs' and the client does not resolve`, async function() {
+            it(`${title} is not bound: error callback gets an unknown error and the client does not resolve`, async function() {
                 let errs = []
                 let { fn, reqs } = mkAdapter((d, n) => (n === 1 ? ans : hang()))
                 axios.defaults.adapter = fn
@@ -261,7 +261,7 @@ describe('WComorHapiClient', function() {
                 await tick()
                 await tick()
                 await tick()
-                assert.deepEqual(errs, ['no funcs'])
+                assert.deepEqual(errs.map(errOf), [remoteErr()])
                 assert.equal(settled, false)
                 assert.equal(reqs.length, 1)
             })
@@ -289,7 +289,7 @@ describe('WComorHapiClient', function() {
             await tick()
             await tick()
             await tick()
-            assert.deepEqual(errs, ['can not connection'])
+            assert.deepEqual(errs.map(errOf), [DISCONNECTED])
             assert.equal(reconns, 0)
             assert.equal(settled, false)
             mock.timers.tick(999)
@@ -328,10 +328,11 @@ describe('WComorHapiClient', function() {
             return new WComorHapiClient({})
         }
 
-        it('a result with reject:true rejects with the output', async function() {
+        it('a result with reject:true rejects with an Error that carries the message, name and code of the output', async function() {
             let wo = await setup({ reject: true, output: { err: 'x', name: 'Error', code: 'E_X' } })
             let e = await wo.add({}).then(() => null, (err) => err)
-            assert.deepEqual(e, { err: 'x', name: 'Error', code: 'E_X' })
+            assert.ok(e instanceof Error)
+            assert.deepEqual(errOf(e), remoteErr('x', { remoteName: 'Error', remoteCode: 'E_X' }))
         })
 
         it('a result without reject:true resolves the output (reject must be exactly true)', async function() {
@@ -345,7 +346,7 @@ describe('WComorHapiClient', function() {
             assert.equal(await wo3.add({}), undefined)
         })
 
-        it('an http error answer rejects with the response body (unchanged), a connection failure with a fixed message', async function() {
+        it('an http error answer that is not one of this package rejects with an unknown error, a connection failure with a fixed message', async function() {
             let { fn } = mkAdapter((d) => {
                 if (d.func === 'getFuncs') {
                     return getFuncsAns(['add', 'down'])
@@ -360,9 +361,9 @@ describe('WComorHapiClient', function() {
             axios.defaults.adapter = fn
             let wo = await new WComorHapiClient({})
             let e1 = await wo.add({}).then(() => null, (err) => err)
-            assert.deepEqual(e1, { statusCode: 500, error: 'Internal Server Error' })
+            assert.deepEqual(errOf(e1), remoteErr())
             let e2 = await wo.down({}).then(() => null, (err) => err)
-            assert.equal(e2, 'can not connection')
+            assert.deepEqual(errOf(e2), DISCONNECTED)
         })
 
     })

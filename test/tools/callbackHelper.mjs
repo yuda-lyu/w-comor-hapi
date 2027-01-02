@@ -1,6 +1,6 @@
 import http from 'node:http'
 import WComorHapiClient from '../../src/WComorHapiClient.mjs'
-import { DENY, settled, until } from './hapiHelper.mjs'
+import { DENY, errOf, settled, until } from './hapiHelper.mjs'
 import { forkResult } from './forkHelper.mjs'
 
 
@@ -37,7 +37,7 @@ function start(base, { at, does }) {
     let path = `/${at}/${does.join('-')}`
     let c = { path, events: [], thrown: [] }
     let on = (name) => (...args) => {
-        c.events.push([name, ...args])
+        c.events.push([name, ...args.map(errOf)])
         if (name !== at) {
             return
         }

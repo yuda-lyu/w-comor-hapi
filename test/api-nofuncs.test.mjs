@@ -3,7 +3,7 @@ import { mock } from 'node:test'
 import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { tick, until, withBoot, mockWarn } from './tools/hapiHelper.mjs'
+import { remoteErr, errOf, tick, until, withBoot, mockWarn } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -102,7 +102,7 @@ describe('WComorHapiClient without a function list', function() {
                 let logs = []
                 let errs = []
                 await failTimes(refuse, { debug: true, error: (err) => errs.push(err), funLog: (...args) => logs.push(args) }, times)
-                assert.deepEqual([logs, errs], [[], Array(times).fill({ err: MARK })])
+                assert.deepEqual([logs, errs.map(errOf)], [[], Array(times).fill(remoteErr(MARK))])
             })
         }
 

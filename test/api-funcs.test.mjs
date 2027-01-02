@@ -73,7 +73,7 @@ describe('api-funcs: the functions of the server are taken once, when it is crea
         assert.deepEqual([n, reads], [1, 1])
     })
 
-    it('inside a function, `this` is a shallow copy of opt.funcs taken when the server is created: other members are readable, what a function writes on it is kept, later changes of opt.funcs are not seen', async function() {
+    it('inside a function, `this` is opt.funcs itself: other members are readable, what a function writes on it is kept there, later changes of opt.funcs are seen', async function() {
         let that = null
         let funcs = {
             v: 'v1',
@@ -96,16 +96,16 @@ describe('api-funcs: the functions of the server are taken once, when it is crea
         let wo = await s.connect()
         assert.equal(await wo.get('v'), 'v1')
         assert.equal(await wo.viaThis(), 'other')
-        assert.equal(that === funcs, false)
+        assert.equal(that === funcs, true)
 
         //函數寫入this者, 其後之呼叫看得到
         await wo.put({ k: 'w', v: 'w1' })
         assert.equal(await wo.get('w'), 'w1')
-        assert.equal(funcs.w, undefined)
+        assert.equal(funcs.w, 'w1')
 
         //其後於opt.funcs之改動
         funcs.v = 'v2'
-        assert.equal(await wo.get('v'), 'v1')
+        assert.equal(await wo.get('v'), 'v2')
 
         //函數換掉this之函數成員者: 經this呼叫者為換過之函數, 使用者端所呼叫者仍為建立時之函數
         await wo.swap()

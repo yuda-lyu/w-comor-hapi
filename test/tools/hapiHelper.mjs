@@ -19,6 +19,22 @@ let realClearTimeout = clearTimeout
 let DENY = '{"output":{"err":"can not authenticate token"},"reject":true}'
 
 
+//DISCONNECTED, 使用端沒有收到回覆者之失敗值(經errOf)
+let DISCONNECTED = { code: 'W_COMOR_DISCONNECTED', message: 'connection is closed before getting the reply' }
+
+
+//remoteErr, 使用端收到失敗之回覆者之失敗值(經errOf), extra為對端所給之{ remoteName, remoteCode }; 不是本套件伺服器之回覆者為預設之訊息
+function remoteErr(message = 'unknown error', extra = {}) {
+    return { code: 'W_COMOR_REMOTE_ERROR', message, ...extra }
+}
+
+
+//errOf, 錯誤物件改為可逐鍵比對之物件: 訊息與全部可列舉之自有鍵, 其他值原樣
+function errOf(e) {
+    return e instanceof Error ? { message: e.message, ...e } : e
+}
+
+
 //tick, 僅供讓出事件迴圈用
 function tick() {
     return new Promise(function(resolve) {
@@ -349,4 +365,4 @@ function mockWarn() {
 }
 
 
-export { DENY, tick, until, settled, startHost, boot, withBoot, send, bearer, post, openReq, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn }
+export { DENY, DISCONNECTED, remoteErr, errOf, tick, until, settled, startHost, boot, withBoot, send, bearer, post, openReq, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn }

@@ -648,15 +648,15 @@ for (let mode of MODES) {
 
             it('each kind of request body gets the listed status and exact reply', async function() {
                 let rows = [
-                    ['empty', 'application/json', '', 200, INVALID],
-                    ['null', 'application/json', 'null', 200, INVALID],
-                    ['a string', 'application/json', '"x"', 200, INVALID],
-                    ['a number', 'application/json', '5', 200, INVALID],
-                    ['true', 'application/json', 'true', 200, INVALID],
-                    ['an array', 'application/json', '[1,2]', 200, INVALID],
+                    ['empty', 'application/json', '', 400, INVALID],
+                    ['null', 'application/json', 'null', 400, INVALID],
+                    ['a string', 'application/json', '"x"', 400, INVALID],
+                    ['a number', 'application/json', '5', 400, INVALID],
+                    ['true', 'application/json', 'true', 400, INVALID],
+                    ['an array', 'application/json', '[1,2]', 400, INVALID],
                     ['an empty object', 'application/json', '{}', 200, NOTFOUND],
-                    ['cut JSON', 'application/json', '{', 400, ERR('bad request')],
-                    ['a __proto__ key', 'application/json', '{"__proto__":{"a":1},"func":"ok"}', 400, ERR('bad request')],
+                    ['cut JSON', 'application/json', '{', 400, INVALID],
+                    ['a __proto__ key that holds the function name', 'application/json', '{"__proto__":{"func":"ok"}}', 200, NOTFOUND],
                     ['text', 'text/plain', '{"func":"ok"}', 415, ERR('unsupported media type')],
                     ['a form', 'application/x-www-form-urlencoded', 'func=<b>MARK</b>', 415, ERR('unsupported media type')],
                     ['multipart', 'multipart/form-data; boundary=x', '--x\r\ncontent-disposition: form-data; name="func"\r\n\r\n<b>MARK</b>\r\n--x--\r\n', 415, ERR('unsupported media type')],
@@ -683,7 +683,7 @@ for (let mode of MODES) {
                     let r = await send(u, { headers: bearer('tk'), body: new TextEncoder().encode('{"func":"ok","input":{"a":[1,null]}}') }) //位元組之本體, fetch不加content-type
                     assert.deepEqual([r.status, r.text], [200, '{"output":"done 1"}'])
                     r = await send(u, { headers: bearer('tk'), body: new TextEncoder().encode('{') })
-                    assert.deepEqual([r.status, r.text], [400, ERR('bad request')])
+                    assert.deepEqual([r.status, r.text], [400, INVALID])
                 })
                 assert.deepEqual(got, [{ a: [1, null] }])
             })
@@ -1053,7 +1053,7 @@ describe('WComorHapiServer on an external server with its own rules', function()
                     [['tk', { func: 'ok' }], 200, '{"output":1}'],
                     [['no', { func: 'ok' }], 401, DENY],
                     [['tk', { func: 'x'.repeat(200) }], 413, '{"output":{"err":"payload too large"},"reject":true}'],
-                    [['tk', 'not json'], 400, '{"output":{"err":"bad request"},"reject":true}'],
+                    [['tk', 'not json'], 400, INVALID],
                 ]
                 for (let [args, status, text] of rows) {
                     seen.length = 0

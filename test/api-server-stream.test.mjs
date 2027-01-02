@@ -18,6 +18,7 @@ useNetGuard()
 
 let MISSING = fileURLToPath(new URL('./no-such-file.txt', import.meta.url))
 let BAD = '{"output":{"err":"bad request"},"reject":true}'
+let INVALID = '{"output":{"err":"invalid request: must be a JSON object"},"reject":true}'
 
 
 //sleep
@@ -421,7 +422,7 @@ describe('WComorHapiServer bodies that can not be read, and content after the bo
                     for (let [body, enc] of [['{}', 'gzip'], ['zz', 'deflate'], [gz.subarray(0, 12), 'gzip'], ['{"a', undefined]]) {
                         let headers = { 'content-type': 'application/json', ...bearer('tk'), ...(enc ? { 'content-encoding': enc } : {}) }
                         let r = await send(url, { headers, body })
-                        assert.deepEqual([r.status, r.text], [400, BAD])
+                        assert.deepEqual([r.status, r.text], [400, enc ? BAD : INVALID])
                         if (mode === 'standalone') {
                             assert.equal((await send(url.replace(/api$/, 'public'), { headers, body })).status, 400)
                         }
@@ -459,7 +460,7 @@ describe('WComorHapiServer bodies that can not be read, and content after the bo
                 assert.deepEqual([r.status, r.text], [200, 'ok'])
             }
             assert.deepEqual(got, [null, null])
-            assert.equal((await send(url, { headers, body: 'null' })).text, '{"output":{"err":"invalid request: must be a JSON object"},"reject":true}')
+            assert.equal((await send(url, { headers, body: 'null' })).text, INVALID)
             assert.equal((await send(url, { headers: { 'content-type': 'application/json' }, body: 'null' })).text, DENY)
         })
     })

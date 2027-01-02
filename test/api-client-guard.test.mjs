@@ -6,7 +6,7 @@ import attempt from 'lodash-es/attempt.js'
 import isError from 'lodash-es/isError.js'
 import toPath from 'lodash-es/toPath.js'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { tick, until, settled, withBoot, collectUnhandled, occupyPort } from './tools/hapiHelper.mjs'
+import { DISCONNECTED, remoteErr, errOf, tick, until, settled, withBoot, collectUnhandled, occupyPort } from './tools/hapiHelper.mjs'
 import { getOwn, bindInChild } from './tools/bindHelper.mjs'
 import { takeBlocked, useNetGuard } from './tools/netGuard.mjs'
 
@@ -17,9 +17,10 @@ useNetGuard()
 
 
 let ADAPTERS = ['http', 'fetch']
-let DENIED = { err: 'can not authenticate token' }
-let NOTFOUND = { err: 'can not find function' }
-let FAILCONN = 'can not connection'
+let DENIED = remoteErr('can not authenticate token')
+let NOTFOUND = remoteErr('can not find function')
+let NOTOURS = remoteErr() //不是本套件伺服器之回覆
+let FAILCONN = DISCONNECTED
 
 
 //connErr, 模擬連線失敗之錯誤: axios於請求已建立而連線失敗時帶有request
@@ -104,13 +105,13 @@ async function settle(n = 30) {
 }
 
 
-//mkClient, 建立使用端並記錄回呼次數與建構Promise之落定
+//mkClient, 建立使用端並記錄回呼次數與建構Promise之落定; errs為opt.error所收之值經errOf者
 function mkClient(opt = {}) {
     let st = { errs: [], reconns: 0, state: 'pending', value: undefined }
     st.pm = new WComorHapiClient({
         url: 'http://127.0.0.1:9/api',
         token: 'tk',
-        error: (e) => st.errs.push(e),
+        error: (e) => st.errs.push(errOf(e)),
         reconn: () => {
             st.reconns += 1
         },
@@ -432,13 +433,13 @@ describe('WComorHapiClient guard', function() {
             'response interceptor breaks itself': () => axios.interceptors.response.use((v) => v, (e) => Promise.reject(e.response.status.x.y)),
         }
 
-        //twice, 每次嘗試恰通知一次FAILCONN, 並照舊每秒重試
-        async function twice(url) {
+        //twice, 每次嘗試恰通知一次want, 並照舊每秒重試
+        async function twice(url, want = FAILCONN) {
             let c = mkClient({ url })
             for (let i = 1; i <= 2; i++) {
                 await until(() => c.errs.length === i)
                 await settle(5)
-                assert.deepEqual(c.errs, Array(i).fill(FAILCONN))
+                assert.deepEqual(c.errs, Array(i).fill(want))
                 assert.equal(timers.length, i)
                 mock.timers.tick(1000)
             }
@@ -455,7 +456,7 @@ describe('WComorHapiClient guard', function() {
                     await busy.close()
                     await twice(`http://127.0.0.1:${busy.port}/api`)
                     timers.length = 0
-                    await withBoot('external', { authenticate: () => false }, twice)
+                    await withBoot('external', { authenticate: () => false }, (url) => twice(url))
                 })
             }
         }
@@ -514,12 +515,12 @@ describe('WComorHapiClient guard', function() {
         })
 
         for (let title of ['response interceptor hands over the body only', 'no interceptor']) {
-            it(`HTTP 200 with a null body (${title}) is a failed connection, retried`, async function() {
+            it(`HTTP 200 with a null body (${title}) is a reply of another server, retried`, async function() {
                 useAdapter(() => null)
                 if (inters[title]) {
                     inters[title]()
                 }
-                await twice('http://127.0.0.1:9/api')
+                await twice('http://127.0.0.1:9/api', NOTOURS)
             })
         }
 
@@ -604,7 +605,8 @@ describe('WComorHapiClient guard', function() {
                         await withBoot('external', opt, async function(url, h) {
                             h.server.ext('onPreHandler', (req, r) => {
                                 let { authorization, 'content-type': type, 'content-encoding': encoding, 'x-app': app } = req.headers
-                                got.push({ authorization, type, encoding, app, keys: Object.keys(req.payload).sort(), func: req.payload.func })
+                                let payload = JSON.parse(req.payload)
+                                got.push({ authorization, type, encoding, app, keys: Object.keys(payload).sort(), func: payload.func })
                                 return r.continue
                             })
                             let c = mkClient({ url })
@@ -670,12 +672,12 @@ describe('WComorHapiClient guard', function() {
                 }
                 await withBoot('external', opt, async function(url, h) {
                     h.server.ext('onPreHandler', (req, r) => {
-                        got.push([req.headers.authorization, req.payload.func])
+                        got.push([req.headers.authorization, JSON.parse(req.payload).func])
                         return got.length === 1 ? r.response({ output: { err: 'busy' }, reject: true }).code(503).takeover() : r.continue
                     })
                     let c = mkClient({ url })
                     await until(() => c.errs.length === 1)
-                    assert.deepEqual([c.errs, c.state], [[{ err: 'busy' }], 'pending'])
+                    assert.deepEqual([c.errs, c.state], [[remoteErr('busy')], 'pending'])
                     mock.timers.tick(1000)
                     await until(() => c.state !== 'pending' || c.errs.length > 1)
                     assert.equal(c.errs.length, 1)
@@ -692,7 +694,7 @@ describe('WComorHapiClient guard', function() {
 
         for (let name of ADAPTERS) {
 
-            it(`[real HTTP, ${name}] a refused token: opt.error once per attempt with the output, opt.reconn once per retry, pending; it connects once the token is accepted`, async function() {
+            it(`[real HTTP, ${name}] a refused token: opt.error once per attempt with the error, opt.reconn once per retry, pending; it connects once the token is accepted`, async function() {
                 axios.defaults.adapter = name
                 let ok = false
                 let auths = 0
@@ -724,12 +726,12 @@ describe('WComorHapiClient guard', function() {
                 })
             })
 
-            it(`[real HTTP, ${name}] filterFuncs fails: opt.error gets { err: 'can not filter functions' }`, async function() {
+            it(`[real HTTP, ${name}] filterFuncs fails: opt.error gets 'can not filter functions'`, async function() {
                 axios.defaults.adapter = name
                 await withBoot('external', { filterFuncs: () => 5 }, async function(url) {
                     let c = mkClient({ url })
                     await until(() => c.errs.length === 1)
-                    assert.deepEqual(c.errs, [{ err: 'can not filter functions' }])
+                    assert.deepEqual(c.errs, [remoteErr('can not filter functions')])
                     assert.equal(c.state, 'pending')
                     await c.pm.close()
                 })
@@ -741,25 +743,28 @@ describe('WComorHapiClient guard', function() {
             let rows = [
                 [() => {
                     throw httpErr(413, { output: { err: 'payload too large' }, reject: true })
-                }, { err: 'payload too large' }],
+                }, remoteErr('payload too large')],
                 [() => {
                     throw httpErr(503, { output: { err: 'server is closed' }, reject: true })
-                }, { err: 'server is closed' }],
+                }, remoteErr('server is closed')],
                 [() => {
                     throw httpErr(502, '<html>bad gateway</html>')
-                }, '<html>bad gateway</html>'],
+                }, NOTOURS],
                 [() => {
                     throw httpErr(502, '')
-                }, FAILCONN],
-                [() => ({ output: { err: 'x' } }), 'no funcs'], //不帶reject者只看形狀, 不看output.err
-                [() => ({}), 'no funcs'],
-                [() => '<html></html>', 'no funcs'],
-                [() => '', 'no funcs'],
-                [() => [1], 'no funcs'],
-                [() => 5, 'no funcs'],
-                [() => true, 'no funcs'],
-                [() => null, FAILCONN],
-                [() => undefined, FAILCONN],
+                }, NOTOURS],
+                [() => {
+                    throw httpErr(502)
+                }, FAILCONN], //本文未收完
+                [() => ({ output: { err: 'x' } }), remoteErr('x')],
+                [() => ({}), NOTOURS],
+                [() => '<html></html>', NOTOURS],
+                [() => '', NOTOURS],
+                [() => [1], NOTOURS],
+                [() => 5, NOTOURS],
+                [() => true, NOTOURS],
+                [() => null, NOTOURS],
+                [() => undefined, NOTOURS],
             ]
             for (let i = 0; i < rows.length; i++) {
                 timers.length = 0
@@ -1291,7 +1296,7 @@ describe('WComorHapiClient guard', function() {
                             await until(() => c.state === 'resolved' || c.errs.length > 0)
                             assert.deepEqual([c.state, c.errs], ['resolved', []])
                             assert.deepEqual(await c.value.echo({ a: [1, null] }), { a: [1, null] })
-                            assert.deepEqual(await caught(c.value.bad({})), { err: 'no' })
+                            assert.deepEqual(errOf(await caught(c.value.bad({}))), remoteErr('no'))
                             let refused = mkClient({ url, token: 'other' })
                             await until(() => refused.errs.length > 0)
                             assert.deepEqual(refused.errs[0], DENIED)
@@ -1328,27 +1333,31 @@ describe('WComorHapiClient guard', function() {
                 throw e
             }
             let rows = [
-                ['413 with output', fail(httpErr(413, { output: { err: 'payload too large' }, reject: true })), { err: 'payload too large' }],
-                ['401 with output', fail(httpErr(401, { output: DENIED, reject: true })), DENIED],
-                ['an http error whose output is null', fail(httpErr(500, { output: null })), null],
-                ['an http error with another object', fail(httpErr(500, { statusCode: 500 })), { statusCode: 500 }],
-                ['an http error with text', fail(httpErr(502, '<html>')), '<html>'],
-                ['an http error with an array', fail(httpErr(500, [1])), [1]],
-                ['an http error without a body', fail(httpErr(500, '')), FAILCONN],
-                ['an http error whose body is null', fail(httpErr(500, null)), FAILCONN],
-                ['an http error with the body false', fail(httpErr(500, false)), false],
-                ['an http error with the body 0', fail(httpErr(500, 0)), 0],
+                ['413 with output', fail(httpErr(413, { output: { err: 'payload too large' }, reject: true })), remoteErr('payload too large')],
+                ['401 with output', fail(httpErr(401, { output: { err: 'can not authenticate token' }, reject: true })), DENIED],
+                ['an http error whose output is null', fail(httpErr(500, { output: null })), NOTOURS],
+                ['an http error with another object', fail(httpErr(500, { statusCode: 500 })), NOTOURS],
+                ['an http error with text', fail(httpErr(502, '<html>')), NOTOURS],
+                ['an http error with an array', fail(httpErr(500, [1])), NOTOURS],
+                ['an http error without a body', fail(httpErr(500, '')), NOTOURS],
+                ['an http error whose body is null', fail(httpErr(500, null)), NOTOURS],
+                ['an http error with the body false', fail(httpErr(500, false)), NOTOURS],
+                ['an http error with the body 0', fail(httpErr(500, 0)), NOTOURS],
+                ['an http error whose body did not arrive whole', fail(httpErr(500)), FAILCONN],
                 ['a lost connection', fail(connErr()), FAILCONN],
                 ['a request that can not be made', fail(new Error('x')), FAILCONN],
-                ...['<html></html>', '', [1], 5, true, false, null, undefined].map((v) => [`200 with ${JSON.stringify(v)}`, () => v, FAILCONN]),
-                ['200 with reject', () => ({ output: { err: 'x' }, reject: true }), { err: 'x' }],
-                ['200 with reject and no output', () => ({ reject: true }), undefined],
+                ...['<html></html>', '', [1], 5, true, false, null, undefined].map((v) => [`200 with ${JSON.stringify(v)}`, () => v, NOTOURS]),
+                ['200 with reject', () => ({ output: { err: 'x' }, reject: true }), remoteErr('x')],
+                ['200 with reject, a name and a code', () => ({ output: { err: 'x', name: 'TypeError', code: 0 }, reject: true }), remoteErr('x', { remoteName: 'TypeError', remoteCode: 0 })],
+                ['200 with reject and no output', () => ({ reject: true }), NOTOURS],
             ]
             for (let [title, answer, want] of rows) {
                 useAdapter((d) => (d.func === 'getFuncs' ? list(['f']) : answer()))
                 let c = mkClient()
                 await until(() => c.state === 'resolved')
-                assert.deepEqual(await caught(c.value.f({})), want, title)
+                let e = await caught(c.value.f({}))
+                assert.ok(e instanceof Error, title)
+                assert.deepEqual(errOf(e), want, title)
                 assert.deepEqual(c.errs, [], title)
             }
         })
@@ -1369,7 +1378,7 @@ describe('WComorHapiClient guard', function() {
                 }
                 await withBoot('external', opt, async function(url, h) {
                     h.server.ext('onPreHandler', (req, r) => {
-                        bodies.push([Object.keys(req.payload).sort(), req.headers['content-type']])
+                        bodies.push([Object.keys(JSON.parse(req.payload)).sort(), req.headers['content-type']])
                         return r.continue
                     })
                     let wo = await mkClient({ url, token }).pm
@@ -1408,8 +1417,8 @@ describe('WComorHapiClient guard', function() {
                 let rows = [
                     ['value', { resolved: { a: 1 } }],
                     ['nothing', { resolved: undefined }],
-                    ['fail', { err: 'boom', name: 'Error', code: 'E1' }],
-                    ['big', { err: 'can not serialize output' }],
+                    ['fail', remoteErr('boom', { remoteName: 'Error', remoteCode: 'E1' })],
+                    ['big', remoteErr('can not serialize output')],
                     ['gone', NOTFOUND],
                     ['denied', DENIED],
                 ]
@@ -1421,7 +1430,7 @@ describe('WComorHapiClient guard', function() {
                             st.got.length = 0
                             st.deny = func === 'denied'
                             let input = mode === undefined ? { x: 1 } : { mode, x: 1 }
-                            let r = await caught(wo[st.deny ? 'value' : func](input))
+                            let r = errOf(await caught(wo[st.deny ? 'value' : func](input)))
                             assert.deepEqual(r, want, `${mode} | ${func}`)
                             assert.deepEqual(st.got, func === 'gone' || st.deny ? [] : [input], `${mode} | ${func}`)
                         }
@@ -1449,8 +1458,8 @@ describe('WComorHapiClient guard', function() {
                     }, NOTFOUND]]) {
                         set(true)
                         let e = await caught(f())
-                        assert.deepEqual(e, want)
-                        assert.ok(!(e instanceof Error))
+                        assert.ok(e instanceof Error)
+                        assert.deepEqual(errOf(e), want)
                         set(false)
                         assert.equal(await f(), 'ok!')
                     }

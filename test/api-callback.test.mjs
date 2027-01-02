@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { runInChild } from './tools/callbackHelper.mjs'
+import { remoteErr } from './tools/hapiHelper.mjs'
 
 
 //spec(src/WComorHapiClient.mjs之JSDoc opt.error、opt.reconn與close; sgud/rule/rulebook_client.md R28):
@@ -8,13 +9,14 @@ import { runInChild } from './tools/callbackHelper.mjs'
 //各案於同一個子行程內同時進行(test/tools/callbackHelper.mjs): 取名單第1次為驗證不通過, 第2次為回覆之形狀不符, 第3次成功
 
 
-const DENIED = ['error', { err: 'can not authenticate token' }]
+const DENIED = ['error', remoteErr('can not authenticate token')]
+const NOLIST = ['error', remoteErr()]
 
 
 //各回呼, 與該回呼拋錯、關閉時依序收到之回呼; 前者之末尾為連上
 const SITES = [
-    { site: 'error', throwing: [DENIED, ['reconn'], ['error', 'no funcs'], ['reconn']], closing: [DENIED] },
-    { site: 'reconn', throwing: [DENIED, ['reconn'], ['error', 'no funcs'], ['reconn']], closing: [DENIED, ['reconn']] },
+    { site: 'error', throwing: [DENIED, ['reconn'], NOLIST, ['reconn']], closing: [DENIED] },
+    { site: 'reconn', throwing: [DENIED, ['reconn'], NOLIST, ['reconn']], closing: [DENIED, ['reconn']] },
 ]
 
 

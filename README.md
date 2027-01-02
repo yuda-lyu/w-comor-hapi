@@ -13,9 +13,10 @@ A http communicator in nodejs and browser. Mapping functions from nodejs to othe
 
 ## 何時用 / 不適用
 - 適用:瀏覽器或Node.js使用端要像呼叫本地函數一樣呼叫Node.js伺服端函數(依函數名稱建立呼叫物件,輸入為單一物件,各函數回傳Promise);每次呼叫為一次HTTP POST,不需長連線
-- 適用:以`opt.authenticate`驗證token,並以`opt.filterFuncs`依token限制可呼叫之函數(驗證不通過、無此函數或該token不可用時,呼叫為reject `{ err }`)
+- 適用:以`opt.authenticate`驗證token,並以`opt.filterFuncs`依token限制可呼叫之函數(驗證不通過、無此函數或該token不可用時,呼叫以`err.code`為`W_COMOR_REMOTE_ERROR`之`Error`reject)
+- 適用:函數須知道呼叫者是誰:以`opt.getUserIdByToken`由token取得使用者識別碼,函數以第2引數`{ userId }`收到.本項只回答「是誰」,能動哪些資料仍由各函數自行判定
 - 適用:已有hapi伺服器時,以`opt.serverHapi`把呼叫路由掛入該伺服器
-- 不適用:由函數自行判斷呼叫者身分或其資料權限.函數只收到`input`,不知道呼叫者是誰;`input`內自報之身分不可當成授權依據;`opt.filterFuncs`限制的是[能呼叫哪些函數],不是[能動哪些資料]
+- 不適用:由本套件判定能動哪些資料.`opt.filterFuncs`限制的是[能呼叫哪些函數],不是[能動哪些資料];`input`內自報之身分不可當成授權依據
 - 不適用:單次執行逾5分鐘之函數(呼叫路由之socket逾時固定為5分鐘)
 - 不適用:大檔切片上傳與串流下載,請用`w-conver-hapi`.輸入與回傳皆以JSON傳輸(見〈輸入與結果之傳輸〉):`Buffer`與`Uint8Array`依JSON規則轉換,`File`與`Blob`不能放在`input`內;單次請求本體預設上限為100 MB
 - 不適用:伺服端主動推播,請用`w-conver-ws`、`w-conver-socketio`或`w-serv-broadcast`
@@ -27,7 +28,7 @@ A http communicator in nodejs and browser. Mapping functions from nodejs to othe
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
 | WComorHapiClient | opt, [opt.url], [opt.token], [opt.error], [opt.reconn], [opt.debug], [opt.funLog] | 建立http API使用者(Node.js與Browser)端物件 |
-| WComorHapiServer | opt, [opt.serverHapi], [opt.port], [opt.host], [opt.apiName], [opt.authenticate], [opt.checkTimeoutMs], [opt.filterFuncs], [opt.onClientChange], [opt.funcs], [opt.routes], [opt.maxMessageBytes], [opt.debug], [opt.logDetail], [opt.funLog] | 建立http API伺服器 |
+| WComorHapiServer | opt, [opt.serverHapi], [opt.port], [opt.host], [opt.apiName], [opt.authenticate], [opt.getUserIdByToken], [opt.checkTimeoutMs], [opt.filterFuncs], [opt.onClientChange], [opt.funcs], [opt.routes], [opt.maxMessageBytes], [opt.maxNodes], [opt.debug], [opt.logDetail], [opt.funLog] | 建立http API伺服器 |
 
 <!-- wpt:api:end -->
 
@@ -317,7 +318,8 @@ await srv.close()
 - 驗證在讀取請求本體之前完成,不通過者回HTTP 401
 - 未給`opt.authenticate`時任何能連線者皆可使用,啟動時會輸出一次提示
 - `opt.filterFuncs`請逐一列出可用之函數名稱(白名單),使日後新增之函數預設不開放;每次請求皆會執行
-- 兩者各別以`opt.checkTimeoutMs`(預設10秒)限時.時限對同步函數無效(執行中無法中斷),其結果不論耗時多久皆採用;非同步者逾時後仍在背景跑完,其結果捨棄
+- `opt.getUserIdByToken`傳入`(token)`,回傳非空字串或其Promise;每次呼叫於`opt.authenticate`與`opt.filterFuncs`通過之後執行一次,不快取.取得者函數以第2引數`{ userId }`收到;結果為其他值、拋錯、拒絕或逾時者,函數不執行,該次呼叫以`can not identify user`失敗.未給者函數只收到`input`.本項只回答「是誰」,能動哪些資料仍由各函數自行判定
+- 三者各別以`opt.checkTimeoutMs`(預設10秒)限時.時限對同步函數無效(執行中無法中斷),其結果不論耗時多久皆採用;非同步者逾時後仍在背景跑完,其結果捨棄
 
 ### 伺服端
 - 建構子回傳Promise,須`await`或以`.catch`處理:選項無效或啟動失敗(如埠被占用)時reject,未處理者會使Node.js行程結束;啟動失敗不另交`opt.funLog`,惟未給`opt.authenticate`或`opt.funcs`含`getFuncs`之提示可能已先輸出
@@ -329,12 +331,14 @@ await srv.close()
 - `opt.debug: true`時(使用端亦同),給了而無效因而改用預設之選項,每個行程對同一選項各警告一次;`debug`、`funLog`、`logDetail`三者本身無效者除外
 - 給了`opt.serverHapi`時不使用`opt.routes`,自訂路由及其驗證由該伺服器自理;`close()`不會停止該伺服器,只使本套件之路由一律回HTTP 503;該路由仍留在該伺服器上,同一伺服器要再掛入本套件者須換`opt.apiName`
 - 請求目標不含路徑者(如`scheme://host`)一律回HTTP 400;給了`opt.serverHapi`時亦於該伺服器註冊此項檢查,不影響其他請求
-- 該伺服器以`routes.ext`設之全路由擴充對本套件之路由照常生效:`onPreAuth`先於本套件之驗證執行,`onPreResponse`於錯誤轉為本套件之回覆形狀之後執行.以`server.rules`給之`ext.onPreAuth`、`ext.onPreResponse`對本套件之路由不生效,把關請改用`routes.ext`或`server.ext`.該伺服器之`routes.payload`設`output: 'stream'`或`parse: false`者,本套件不可用
+- 該伺服器以`routes.ext`設之全路由擴充對本套件之路由照常生效:`onPreAuth`先於本套件之驗證執行,`onPreResponse`於錯誤轉為本套件之回覆形狀之後執行.以`server.rules`給之`ext.onPreAuth`、`ext.onPreResponse`對本套件之路由不生效,把關請改用`routes.ext`或`server.ext`.該伺服器之`routes.payload`設`output: 'stream'`或`output: 'file'`者,本套件不可用
+- 本套件之路由只收下並解壓請求本體,於處理時才解析:該伺服器之擴充(`onPostAuth`起)與`routes.validate.payload`於此路由所見之`req.payload`為`Buffer`
 - 函數名稱以路徑解讀(同`lodash`之`toPath`):`a.b`與`a["b"]`指同一處,使用端只提供其一;各層皆為一般物件,`a.0`之`a`亦不是陣列
 - 一個函數名稱可為另一名稱之前段(如`user`與`user.group`),使用端兩者皆可呼叫,與名單之次序無關.使用端無法提供之名稱會略過,其餘照常可用:下層名稱與函數本身之屬性同名者(如有`user`時之`user.name`、`user.length`),以及任一段為`__proto__`、`constructor`或`prototype`者(整個略過,不留下空的上層)
 - `getFuncs`為保留名稱(使用端以此取得函數名單):`opt.funcs`內有此名稱之函數時不列入名單,啟動時提示一次,其餘函數照常
 - 函數名稱勿取為`then`或`toJSON`(含`["then"]`等同一路徑之寫法),使用端略過這兩個名稱而無法呼叫:使用端之操作物件由Promise交出,含名為`then`之函數者會被當成Promise;含名為`toJSON`之函數者,以`JSON.stringify`處理該物件即送出一次呼叫.`then.x`、`a.then`、`a.toJSON`可用
 - 單次請求本體之上限為`opt.maxMessageBytes`(預設100 MB,對解壓後計算),超過者回HTTP 413.只適用於本套件之api路由,`opt.routes`之各路由由其`options.payload`設定(未設者為hapi之預設,本體上限1 MB)
+- 單次請求本體之元素數上限為`opt.maxNodes`(預設5000000),元素數為字串以外之`{`、`[`、`,`之個數(呼叫本身占3個):超過者不解析、不執行,該次呼叫以`too many elements in message`失敗,其他呼叫不受影響.只適用於本套件之api路由
 - `opt.onClientChange`只計本套件之api路由上處理中之請求:帶`clientId`者(本套件之使用端皆帶)同一`clientId`計為一筆,沒有者每個請求各計一筆,以`connId`區分.連線中斷者即移除並通知,不等其函數完成;該函數照常執行到完成,結果不送出
 
 ### 輸入與結果之傳輸
@@ -351,22 +355,24 @@ await srv.close()
 | 有`toJSON`之物件 | 其`toJSON`之回傳值 |
 
 - 只有整個值無法表示者該次呼叫才失敗:值本身為函數、類別、`Symbol`或其`toJSON`回傳`undefined`,或任何一層有`BigInt`、循環參照、拋錯之`toJSON`
-- 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`reject;結果無法傳輸者以`{ err: 'can not serialize output' }`reject
-- 輸入之任何一層有名為`__proto__`之鍵者(如以`JSON.parse`取得之物件),伺服端回HTTP 400而不執行函數,該次呼叫以`{ err: 'bad request' }`reject
+- 輸入無法傳輸者不送出,該次呼叫以`W_COMOR_INVALID_INPUT`reject;結果無法傳輸者以`W_COMOR_REMOTE_ERROR`reject,訊息為`can not serialize output`
+- 輸入內名為`__proto__`之鍵(如以`JSON.parse`取得之物件)為一般之自有鍵,不影響該物件之原型
 - 輸入為`undefined`與未給者以`null`傳輸;函數回傳`undefined`者,呼叫resolve為`undefined`
-- 自寫伺服端者:回覆為JSON物件,其`output`為結果,沒有正常完成者另帶`reject: true`;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`
+- 自寫伺服端者:回覆為JSON物件,其`output`為結果,沒有正常完成者另帶`reject: true`,其`output`為`{ err: 文字 }`;兩者皆無者該次呼叫以`undefined`成功;對函數名稱`getFuncs`之回覆,其`output`須為`{ sys: 'sys', funcs: 名稱陣列 }`
 
-### 使用端呼叫失敗之四種形式
-函數沒有正常完成者一律reject,請以`try/catch`或`.catch`處理;伺服端函數自己回傳`{ err }`者屬正常結果而resolve.
+### 使用端呼叫失敗之四種代碼
+函數沒有正常完成者一律以`Error`reject,請以`try/catch`或`.catch`處理,依`err.code`分辨;伺服端函數自己回傳`{ err }`者屬正常結果而resolve.
 
-| reject之值 | 何時 |
-| --- | --- |
-| 字串`'can not connection'` | 連線失敗、連線中斷、HTTP 2xx而本文不是JSON物件,或HTTP錯誤而沒有本文 |
-| 物件`{ err, name, code }`(`name`與`code`視情形才有) | 伺服端回覆失敗:驗證不通過、找不到函數或該token不可用、取得可用函數失敗、函數拋錯或reject、回傳值無法傳輸、本體過大等 |
-| 該回覆之本文 | HTTP錯誤而本文不是本套件伺服端之格式,如反向代理所回之HTML字串 |
-| 帶`code`之`Error` | `W_COMOR_INVALID_INPUT`為輸入無法傳輸而未送出;`W_COMOR_CLOSED`為使用端已呼叫`close()` |
+| `err.code` | 何時 | `err.message` |
+| --- | --- | --- |
+| `W_COMOR_INVALID_INPUT` | 輸入無法傳輸,未送出 | `can not serialize input` |
+| `W_COMOR_DISCONNECTED` | 沒有收到回覆:連不上、連線中斷或逾時 | `connection is closed before getting the reply` |
+| `W_COMOR_CLOSED` | 使用端已呼叫`close()` | `client is closed`起首之固定詞彙 |
+| `W_COMOR_REMOTE_ERROR` | 伺服端有回覆而沒有正常完成:驗證不通過、找不到函數或該token不可用、取得可用函數失敗、取不到呼叫者、元素數或本體過大、函數拋錯或reject、回傳值無法傳輸等 | 伺服端所給之文字,如`can not authenticate token`、`can not find function`;沒有者(如反向代理所回之HTML)為`unknown error` |
 
-取得函數名單失敗(含連線失敗)時每秒重試,沒有不再重試之情形,故建構所回傳之Promise不落定,至取得名單才完成;每次嘗試以同樣之值呼叫`opt.error`一次,回覆之形狀不符時其值為字串`'no funcs'`.失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.
+伺服端函數之錯誤名稱與代碼,有給者分別為`err.remoteName`與`err.remoteCode`.
+
+取得函數名單失敗(含連線失敗)時每秒重試,沒有不再重試之情形,故建構所回傳之Promise不落定,至取得名單才完成;每次嘗試以同樣形式之`Error`呼叫`opt.error`一次,回覆之形狀不符者為`W_COMOR_REMOTE_ERROR`與`unknown error`.失敗之原因只經`opt.error`通知.沒有可用之`opt.error`(未給或非函數)者,於`opt.debug: true`時警告一次(每個行程一次,不含原因);未給`opt.error`又未開`opt.debug`者看不出原因.
 
 `opt.token`、`opt.url`無效者不重試,該Promise以`Error`reject;`opt.url`無效指不是非空字串、去頭尾空白後仍含空白、控制字元或格式字元(如零寬空格;須以百分比編碼)、帶使用者名稱或密碼、無法剖析(瀏覽器內之相對網址以頁面網址為基底,Node.js內則無法剖析),或協定不是http、https.無法剖析與協定不符者於首次連線時判定;全域`axios`之請求攔截器先拋錯者不判定網址,照一般之連線失敗重試.
 
@@ -381,7 +387,29 @@ await srv.close()
 - 標頭`Authorization`與請求本體一律為本套件所給者,請求攔截器與`axios.defaults.auth`不能改變之.攔截器所加之其他標頭照常送出,加入本體之欄位會被捨棄;攔截器自行指定`config.adapter`者照用該adapter,其所收到之標頭與本體亦為本套件所給者;攔截器所見之`config.data`為JSON字串,不可當成物件改寫.例外:攔截器或`axios.defaults.baseURL`所給之網址帶使用者名稱或密碼者,`axios`會改送Basic認證,請勿如此設定
 - 回覆一律以JSON解讀,不受`axios.defaults.responseType`影響;`axios.defaults.transformResponse`與回應攔截器照常作用,改變回覆形狀(`{ output, reject }`)者會使本套件取不到函數名單
 - 瀏覽器內自行載入之`axios`須為1.5.0以上
-- 較大之請求被拒絕時,請求端可能只看到連線中斷,使用端得到`'can not connection'`
+- 較大之請求被拒絕時,請求端可能只看到連線中斷,使用端得到`W_COMOR_DISCONNECTED`
+
+## Upgrade notes: errors with a code, who is calling, and the number of elements (after 1.1.80)
+
+### Breaking changes
+
+| Item | Now | What to do |
+| --- | --- | --- |
+| The value that a failed call rejects with, and the value given to `opt.error` (client) | Always an `Error` with a `code`, the same as in the other `w-comor-*` packages: `W_COMOR_REMOTE_ERROR` (the server answered with a failure; `err.message` is its text, such as `can not authenticate token`, and `err.remoteName` and `err.remoteCode` are the name and the code of an error of the function), `W_COMOR_DISCONNECTED` (there was no reply), `W_COMOR_INVALID_INPUT` and `W_COMOR_CLOSED` | Read `err.message` where you read `err.err`, `err.remoteName` and `err.remoteCode` where you read `err.name` and `err.code`, and test `err.code === 'W_COMOR_DISCONNECTED'` where you compared with `'can not connection'` |
+| A request body that is not a JSON object (server) | HTTP 400 with `{ err: 'invalid request: must be a JSON object' }`, also for text that can not be parsed | Nothing for the client of this package |
+| A key named `__proto__` in an input | An ordinary key of the input. It does not change the prototype of any object | Nothing |
+| `req.payload` of the api route, as extensions and `routes.validate.payload` of the server given by `opt.serverHapi` see it | A `Buffer` with the decompressed body. The body is parsed when the request is handled | Parse it yourself if your extension reads it |
+| `this` in a function of `opt.funcs` (server) | The object given as `opt.funcs` | Nothing, unless a function writes to `this` |
+| A check that rejects with an error whose `code` is `'TIMEOUT'` (server) | Reported like any other failed check. `(timeout)` is used only when the check takes longer than `opt.checkTimeoutMs` | Nothing |
+| `opt.serverHapi` whose `route` or `ext` can not be read (server) | The promise rejects with `invalid opt.serverHapi: must be a hapi server` | Pass a hapi server |
+| The second argument of `opt.onClientChange` (server) | It has no `Symbol` keys of `opt` | Use string keys |
+| A function whose name is an empty string (server) | Not in the function list | Give it a name |
+
+### New
+
+* `opt.getUserIdByToken` (server): `(token) => userId`. A function in `opt.funcs` then gets `{ userId }` as its second argument. It only tells who is calling; which data the user may use is still decided by each function. When no user is found the call rejects with `can not identify user` and the function does not run.
+* `opt.maxNodes` (server): the largest number of elements in one request body, 5000000 by default, counted as the characters `{`, `[` and `,` outside strings. A call with more rejects with `too many elements in message`, and the other calls go on.
+* A server given by `opt.serverHapi` may have `parse: false` in its `routes.payload`.
 
 ## Upgrade notes: the clients that are counted, names and addresses (after 1.1.79)
 
@@ -448,6 +476,8 @@ There are no breaking changes.
 | Stopping the client | Not possible | The promise returned by the constructor has `close()`: it stops the retry and aborts the running calls, which reject with `code` `W_COMOR_CLOSED`. The promise returned by `.then()` has no `close()` | Keep the original promise |
 
 ### The four forms of a failed call (client)
+
+Up to 1.1.80 only. Later versions always reject with an `Error` that has a `code`, see the first upgrade notes above.
 
 - The string `'can not connection'`: no connection, a broken connection, HTTP 2xx whose body is not a JSON object, or an HTTP error without a body. When the function list is requested, the value given to `opt.error` can also be the string `'no funcs'`.
 - An object `{ err, name, code }`: the server answered that the function did not complete. `name` and `code` may be missing.

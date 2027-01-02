@@ -3,7 +3,7 @@ import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
 import WComorHapiServer from '../src/WComorHapiServer.mjs'
-import { settled, startHost, withBoot, post, fakeHapiServer, mkSink, mockWarn } from './tools/hapiHelper.mjs'
+import { remoteErr, errOf, settled, startHost, withBoot, post, fakeHapiServer, mkSink, mockWarn } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -112,7 +112,12 @@ describe('transfer of input and output, reserved name, opt.funcs and filterFuncs
                 await withBoot('external', { authenticate: () => true, funcs }, async function(url) {
                     assert.deepEqual(JSON.parse(await raw(url, 'f')), want === null ? { output: SER, reject: true } : { output: want.v })
                     let r = await settled((await client(url)).f())
-                    assert.deepEqual(r, want === null ? { ok: false, e: SER } : { ok: true, v: want.v })
+                    if (want === null) {
+                        assert.deepEqual([r.ok, errOf(r.e)], [false, remoteErr(SER.err)])
+                    }
+                    else {
+                        assert.deepEqual(r, { ok: true, v: want.v })
+                    }
                     assert.deepEqual(made.map((v) => v.n), [1, 1])
                 })
             })
@@ -124,7 +129,7 @@ describe('transfer of input and output, reserved name, opt.funcs and filterFuncs
                 let wo = await client(url)
                 for (let f of [() => () => 1, () => class {}, () => Symbol('a'), () => 10n]) {
                     get = f
-                    assert.deepEqual(await settled(wo.f()), { ok: false, e: SER }, String(f))
+                    assertCallErr(await settled(wo.f()), 'W_COMOR_REMOTE_ERROR', SER.err)
                     assert.deepEqual(await settled(wo.ok()), { ok: true, v: undefined })
                 }
                 assert.equal(await raw(url, 'ok'), '{}')
@@ -333,7 +338,7 @@ describe('transfer of input and output, reserved name, opt.funcs and filterFuncs
                 let sink = mkSink()
                 await withBoot('external', { authenticate: () => true, funcs, debug: true, funLog: sink.fn }, async function(url) {
                     assert.deepEqual(await names(url), [])
-                    assert.deepEqual(sink.msgs, [`[${FN}] invalid opt.funcs: must be a plain object, using default {}`])
+                    assert.deepEqual(sink.msgs, [`[${FN}] invalid opt.funcs: must be a plain object, using default none`])
                 })
             }
             await withBoot('external', { authenticate: () => true, funcs: new Proxy({ f: () => 'ok' }, {}) }, async function(url) {
@@ -374,7 +379,7 @@ describe('transfer of input and output, reserved name, opt.funcs and filterFuncs
 
     describe('requests at the edge', function() {
 
-        it('the body null is not a JSON object: HTTP 200 with the fixed reply, on the api and nothing is reported', async function() {
+        it('the body null is not a JSON object: HTTP 400 with the fixed reply, on the api and nothing is reported', async function() {
             let sink = mkSink()
             let h = await startHost(async function(server) {
                 await new WComorHapiServer({ serverHapi: server, authenticate: () => true, funcs: { f: () => 1 }, funLog: sink.fn })
@@ -382,7 +387,7 @@ describe('transfer of input and output, reserved name, opt.funcs and filterFuncs
             try {
                 for (let headers of [{ 'content-type': 'application/json' }, {}]) {
                     let r = await fetch(h.url, { method: 'POST', headers, body: headers['content-type'] ? 'null' : new TextEncoder().encode('null') })
-                    assert.deepEqual([r.status, await r.text()], [200, '{"output":{"err":"invalid request: must be a JSON object"},"reject":true}'])
+                    assert.deepEqual([r.status, await r.text()], [400, '{"output":{"err":"invalid request: must be a JSON object"},"reject":true}'])
                 }
                 assert.deepEqual(sink.calls, [])
             }

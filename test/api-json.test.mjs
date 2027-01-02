@@ -1,10 +1,9 @@
 //輸入與結果依JSON.stringify之規則傳輸(README〈輸入與結果之傳輸〉之表)
 //規則帳本: sgud/rule/rulebook.md R13、R18
 import assert from 'assert/strict'
-import isEqual from 'lodash-es/isEqual.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { boot } from './tools/hapiHelper.mjs'
+import { remoteErr, boot } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -105,19 +104,23 @@ describe('api-json: what a value becomes when it is sent as an input or as a res
         for (let v of genBads()) {
             await assert.rejects(wo.echo(v), { code: 'W_COMOR_INVALID_INPUT', message: 'can not serialize input' })
             box.v = v
-            await assert.rejects(wo.make(null), (e) => isEqual(e, { err: 'can not serialize output' }))
+            await assert.rejects(wo.make(null), remoteErr('can not serialize output'))
         }
         assert.deepEqual(seen, [])
         assert.equal(await wo.echo('after'), 'after')
     })
 
-    it('an input with a key named __proto__, at any level, is answered with bad request and the function does not run', async function() {
+    it('a key named __proto__ in an input, at any level, is an ordinary own key: it arrives, comes back, and changes no prototype', async function() {
         let { wo, seen } = await boot2()
         for (let text of ['{"__proto__":{"x":1},"a":1}', '{"b":[{"__proto__":null}]}']) {
-            await assert.rejects(wo.echo(JSON.parse(text)), (e) => isEqual(e, { err: 'bad request' }), text)
+            assert.equal(JSON.stringify(await wo.echo(JSON.parse(text))), text)
+            assert.equal(JSON.stringify(seen.at(-1)), text)
         }
-        assert.deepEqual(seen, [])
-        assert.equal(await wo.echo('after'), 'after')
+        assert.deepEqual(Object.keys(seen[0]), ['__proto__', 'a'])
+        assert.equal(Object.getPrototypeOf(seen[0]), Object.prototype)
+        assert.equal(Object.getPrototypeOf(seen[1].b[0]), Object.prototype)
+        assert.equal({}.x, undefined)
+        assert.equal(seen.length, 2)
     })
 
 })

@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import axios from 'axios'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { settled, until } from './tools/hapiHelper.mjs'
+import { DISCONNECTED, remoteErr, errOf, settled, until } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 import { leaks } from './tools/leak.mjs'
 
 
 //spec(README〈Client errors〉, sgud/rule/rulebook_client.md R36):
-//  a call or a function list that fails on the way (no answer in time, the connection is closed before or during the answer, refused, not an answer of this package) fails with the fixed text 'can not connection', whatever axios reports
-//  an http error answer gives its body, or its output
+//  a call or a function list that gets no whole answer (no answer in time, the connection is closed before or during the answer, refused) fails with the code W_COMOR_DISCONNECTED and a fixed message, whatever axios reports
+//  any answer that is not a success fails with the code W_COMOR_REMOTE_ERROR: the message is its output.err, or 'unknown error' when it is not an answer of this package, whose body is not handed over
 //  what the caller gets never holds the token
 useNetGuard()
 
@@ -18,34 +18,34 @@ let SEC = 'SECRETfake0123456789abcdefXYZ'
 let JSON_TYPE = { 'content-type': 'application/json' }
 
 
-//rows, 各種失敗: [案名, 處理函數, 呼叫之失敗值, 是否須等至逾時, 取名單之失敗值(與呼叫不同者才給: HTTP 2xx而不是名單者為固定之'no funcs')]
+//rows, 各種失敗: [案名, 處理函數, 呼叫與取名單之失敗值, 是否須等至逾時]
 let rows = [
-    ['no answer', () => {}, 'can not connection', true],
+    ['no answer', () => {}, DISCONNECTED, true],
     ['headers, then the body stops', (req, res) => {
         res.writeHead(200, JSON_TYPE)
         res.write('{"out')
-    }, 'can not connection', true],
+    }, DISCONNECTED, true],
     ['headers with a length, then the body stops', (req, res) => {
         res.writeHead(200, { ...JSON_TYPE, 'content-length': 100 })
         res.write('{"out')
-    }, 'can not connection', true],
+    }, DISCONNECTED, true],
     ['the connection is closed during the body', (req, res) => {
         res.writeHead(200, { ...JSON_TYPE, 'content-length': 100 })
         res.write('{"out', () => res.destroy())
-    }, 'can not connection', false],
-    ['the connection is closed before the answer', (req) => req.socket.destroy(), 'can not connection', false],
+    }, DISCONNECTED, false],
+    ['the connection is closed before the answer', (req) => req.socket.destroy(), DISCONNECTED, false],
     ['a web page', (req, res) => {
         res.writeHead(200, { 'content-type': 'text/html' })
         res.end('<html>')
-    }, 'can not connection', false, 'no funcs'],
+    }, remoteErr(), false],
     ['401 with a text', (req, res) => {
         res.writeHead(401)
         res.end('no')
-    }, 'no', false],
+    }, remoteErr(), false],
     ['500 with an output', (req, res) => {
         res.writeHead(500, JSON_TYPE)
-        res.end('{"output":{"err":"x"},"reject":true}')
-    }, { err: 'x' }, false],
+        res.end('{"output":{"err":"x","name":"TypeError","code":"E1"},"reject":true}')
+    }, remoteErr('x', { remoteName: 'TypeError', remoteCode: 'E1' }), false],
 ]
 
 
@@ -87,7 +87,7 @@ describe('api-client-fail', function() {
         return `http://127.0.0.1:${s.address().port}/api`
     }
 
-    for (let [name, handler, want, late, wantList = want] of rows) {
+    for (let [name, handler, want, late] of rows) {
 
         it(`a call: ${name}`, async function() {
             let url = await serve(handler)
@@ -97,7 +97,8 @@ describe('api-client-fail', function() {
             axios.defaults.timeout = 300 //頁面自設之逾時
             let t = performance.now()
             let r = await settled(wo.f(SEC), 5000)
-            assert.deepEqual(r, { ok: false, e: want })
+            assert.ok(r.e instanceof Error)
+            assert.deepEqual(errOf(r.e), want)
             assert.equal(performance.now() - t >= 290, late)
             assert.deepEqual(leaks(r.e, SEC), [])
         })
@@ -109,7 +110,8 @@ describe('api-client-fail', function() {
             let pm = new WComorHapiClient({ url, token: SEC, error: (err) => errs.push(err) })
             ends.push(() => pm.close())
             await until(() => errs.length > 0, 'opt.error', 5000)
-            assert.deepEqual(errs, [wantList])
+            assert.ok(errs[0] instanceof Error)
+            assert.deepEqual(errs.map(errOf), [want])
             assert.deepEqual(leaks(errs, SEC), [])
         })
 
@@ -120,7 +122,8 @@ describe('api-client-fail', function() {
         let pm = new WComorHapiClient({ url: `http://127.0.0.1:1/api?key=${SEC}`, token: SEC, error: (err) => errs.push(err) })
         ends.push(() => pm.close())
         await until(() => errs.length > 0, 'opt.error', 5000)
-        assert.deepEqual(errs, ['can not connection'])
+        assert.deepEqual(errs.map(errOf), [DISCONNECTED])
+        assert.deepEqual(leaks(errs, SEC), [])
     })
 
     it('leaks finds a secret held as text, as bytes, by a key, in a Map, behind a getter or in a non-enumerable property', function() {

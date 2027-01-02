@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import axios from 'axios'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { tick, until, settled, withBoot, post } from './tools/hapiHelper.mjs'
+import { remoteErr, errOf, tick, until, settled, withBoot, post } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -110,7 +110,7 @@ describe('close called again while closing, and notifications around close', fun
             st.pm = new WComorHapiClient({
                 url: 'http://127.0.0.1:9/api',
                 token: 'tk',
-                error: (e) => st.errs.push(e),
+                error: (e) => st.errs.push(errOf(e)),
                 reconn: () => {
                     st.reconns += 1
                 },
@@ -130,8 +130,8 @@ describe('close called again while closing, and notifications around close', fun
         }
 
         let rows = [
-            ['a refusal', { output: { err: 'x' }, reject: true }, ['pending', [{ err: 'x' }]]],
-            ['a reply that is not a list', { output: { sys: 'sys', funcs: 'abc' } }, ['pending', ['no funcs']]],
+            ['a refusal', { output: { err: 'x' }, reject: true }, ['pending', [remoteErr('x')]]],
+            ['a reply that is not a list', { output: { sys: 'sys', funcs: 'abc' } }, ['pending', [remoteErr()]]],
             ['a list', { output: { sys: 'sys', funcs: ['f'] } }, ['resolved', []]],
         ]
         for (let [name, body, want] of rows) {

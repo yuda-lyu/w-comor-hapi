@@ -1,16 +1,17 @@
 {
   "name": "w-comor-hapi",
-  "version": "1.1.80",
+  "version": "1.1.81",
   "description": "以HTTP溝通前後端並映射函數之RPC套件",
   "main": "dist/w-comor-hapi-server.umd.js",
   "dependencies": {
     "@hapi/hapi": "^21.4.15",
     "@hapi/inert": "^7.1.3",
     "axios": "^1.23.0",
-    "wsemi": "^1.9.135"
+    "w-comor-core": "^1.0.1",
+    "wsemi": "^1.9.138"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.49"
+    "w-package-tools": "^1.1.51"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

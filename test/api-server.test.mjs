@@ -4,7 +4,7 @@ import axios from 'axios'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WComorHapiServer from '../src/WComorHapiServer.mjs'
 import WComorHapiClient from '../src/WComorHapiClient.mjs'
-import { startHost, withBoot, settled, post, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn } from './tools/hapiHelper.mjs'
+import { remoteErr, errOf, startHost, withBoot, settled, post, collectUnhandled, fakeHapiServer, realHapi, occupyPort, mkSink, mockWarn } from './tools/hapiHelper.mjs'
 import { useNetGuard } from './tools/netGuard.mjs'
 
 
@@ -1319,10 +1319,10 @@ describe('WComorHapiServer(standalone, port and routes via Hapi.server stub)', f
         assert.deepEqual(msgs, [
             '[w-comor-hapi WComorHapiServer] invalid opt.apiName: must be a non-empty string, using default \'api\'',
             '[w-comor-hapi WComorHapiServer] invalid opt.routes: must be an array, using default []',
-            '[w-comor-hapi WComorHapiServer] invalid opt.maxMessageBytes: must be an integer from 1 to 2147483647, using default 104857600',
             '[w-comor-hapi WComorHapiServer] invalid opt.checkTimeoutMs: must be an integer from 1 to 2147483647, using default 10000',
             '[w-comor-hapi WComorHapiServer] invalid opt.onClientChange: must be a function, using default none',
-            '[w-comor-hapi WComorHapiServer] invalid opt.funcs: must be a plain object, using default {}',
+            '[w-comor-hapi WComorHapiServer] invalid opt.maxMessageBytes: must be an integer from 1 to 2147483647, using default 104857600',
+            '[w-comor-hapi WComorHapiServer] invalid opt.funcs: must be a plain object, using default none',
             HINT,
         ])
         assert.equal(fk.servers[0].routes[0].path, '/api')
@@ -1526,7 +1526,13 @@ describe('WComorHapiServer(standalone, real Hapi on port 0)', function() {
 
 describe('WComorHapiServer + WComorHapiClient (real HTTP): error replies through cvErr', function() {
 
-    //各案: [標題, 函數, 使用者端之拒絕值]
+    //fromOutput, 使用者端由回覆之output所得之拒絕值(經errOf)
+    let fromOutput = ({ err, name, code }) => remoteErr(err, {
+        ...(name === undefined ? {} : { remoteName: name }),
+        ...(code === undefined ? {} : { remoteCode: code }),
+    })
+
+    //各案: [標題, 函數, 回覆之output]
     let cases = [
         ['a thrown function: [Function], not its source', () => Promise.reject(function secretSource() {
             return 'SECRET-SOURCE'
@@ -1547,7 +1553,7 @@ describe('WComorHapiServer + WComorHapiClient (real HTTP): error replies through
         it(`the client rejects — ${title}`, async function() {
             await withWo({ bad: fn, add: async ({ p1, p2 }) => p1 + p2 }, async function(wo, url) {
                 let r = await settled(wo.bad({}))
-                assert.deepEqual(r, { ok: false, e: expected })
+                assert.deepEqual([r.ok, r.e instanceof Error, errOf(r.e)], [false, true, fromOutput(expected)])
                 assertCleanReply((await call(url, 'bad')).text)
                 assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
             })
@@ -1558,7 +1564,7 @@ describe('WComorHapiServer + WComorHapiClient (real HTTP): error replies through
         it(`the client rejects (no hang) when the output is a ${title}`, async function() {
             await withWo({ out: fn, add: async ({ p1, p2 }) => p1 + p2 }, async function(wo) {
                 let r = await settled(wo.out({}))
-                assert.deepEqual(r, { ok: false, e: { err: MSG_SERIALIZE } })
+                assert.deepEqual([r.ok, r.e instanceof Error, errOf(r.e)], [false, true, remoteErr(MSG_SERIALIZE)])
                 assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
             })
         })
@@ -1743,7 +1749,7 @@ describe('WComorHapiClient opt.token (real HTTP)', function() {
 
 describe('WComorHapiServer + WComorHapiClient (real HTTP)', function() {
 
-    it('client resolves results, and rejects with {err} when the server function rejects', async function() {
+    it('client resolves results, and rejects with a coded Error when the server function rejects', async function() {
         let funcs = {
             add: async ({ p1, p2 }) => p1 + p2,
             fail: async () => {
@@ -1758,9 +1764,9 @@ describe('WComorHapiServer + WComorHapiClient (real HTTP)', function() {
             let wo = await new WComorHapiClient({ url: host.url, token: 'tk' })
             assert.equal(await wo.add({ p1: 1, p2: 2 }), 3)
             let e1 = await wo.fail({}).then(() => null, (err) => err)
-            assert.deepEqual(e1, { err: 'nope', name: 'Error', code: 'E_NOPE' })
+            assert.deepEqual(errOf(e1), remoteErr('nope', { remoteName: 'Error', remoteCode: 'E_NOPE' }))
             let e2 = await wo.failStr({}).then(() => null, (err) => err)
-            assert.deepEqual(e2, { err: 'plain' })
+            assert.deepEqual(errOf(e2), remoteErr('plain'))
             assert.equal(await wo.add({ p1: 5, p2: 5 }), 10)
         }
         finally {
